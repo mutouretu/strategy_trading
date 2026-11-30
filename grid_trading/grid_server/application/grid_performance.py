@@ -182,12 +182,20 @@ def strategy_performance(
         if event["event_type"] == "GRID_MANUAL_FLAT_RECOVERY"
         for order_id in event["payload"].get("manual_close_order_ids", [])
     }
+    retirement_events = [
+        event for event in strategy_events
+        if event["event_type"] == "GRID_CELLS_RETIRED"
+    ]
+    retirement_order_ids = {
+        int(event["payload"]["order_id"]) for event in retirement_events
+    }
     trades = [
         trade for trade in store.list_strategy_trades(config.strategy_id)
         if trade["order_id"] in order_to_cell
         or trade["order_id"] in capital_order_ids
         or trade["order_id"] in reconfiguration_order_ids
         or trade["order_id"] in manual_flat_order_ids
+        or trade["order_id"] in retirement_order_ids
     ]
     if initial_entry_price is None and config.fixed_entry_mode == FixedEntryMode.PRICE_TRIGGERED:
         first_buy = min(
@@ -225,6 +233,15 @@ def strategy_performance(
     manual_flat_fees = sum(
         (Decimal(trade["commission"]) for trade in trades
          if trade["order_id"] in manual_flat_order_ids
+         and trade["commission_asset"] == "USDT"), Decimal("0")
+    )
+    retirement_realized_pnl = sum(
+        (Decimal(trade["realized_pnl"]) for trade in trades
+         if trade["order_id"] in retirement_order_ids), Decimal("0")
+    )
+    retirement_fees = sum(
+        (Decimal(trade["commission"]) for trade in trades
+         if trade["order_id"] in retirement_order_ids
          and trade["commission_asset"] == "USDT"), Decimal("0")
     )
     other_fee_assets = sorted({
@@ -301,6 +318,34 @@ def strategy_performance(
             int(trade["order_id"]),
         ))
 
+    for event in retirement_events:
+        payload = event["payload"]
+        order_id = int(payload["order_id"])
+        fills = [trade for trade in trades if trade["order_id"] == order_id]
+        allocations = {
+            cell_id: Decimal(quantity)
+            for cell_id, quantity in payload["allocations"].items()
+        }
+        total = sum(allocations.values(), Decimal("0"))
+        filled = sum((Decimal(trade["quantity"]) for trade in fills), Decimal("0"))
+        if (not fills or total != filled
+                or any(trade["side"] != "SELL" for trade in fills)):
+            accounting_error = f"retirement sale fills are incomplete for order {order_id}"
+            continue
+        average_price = sum(
+            (Decimal(trade["price"]) * Decimal(trade["quantity"])
+             for trade in fills), Decimal("0")
+        ) / filled
+        last_fill = max(fills, key=lambda trade: (trade["traded_at_ms"], trade["trade_id"]))
+        for cell_id, quantity in allocations.items():
+            if cell_id not in levels:
+                accounting_error = f"grid level is missing for retired cell {cell_id}"
+                continue
+            by_cell[cell_id].append((
+                last_fill["traded_at_ms"], last_fill["trade_id"] + 1,
+                "RETIRE", quantity, Decimal("0"), average_price, order_id,
+            ))
+
     grid_gross = Decimal("0")
     grid_fees = Decimal("0")
     sold_quantity = Decimal("0")
@@ -319,7 +364,7 @@ def strategy_performance(
             if side == "BUY":
                 open_lots.append([qty, fee, fill_price])
                 continue
-            if side != "SELL":
+            if side not in {"SELL", "RETIRE"}:
                 accounting_error = f"unexpected trade side {side}"
                 continue
             remaining = qty
@@ -338,6 +383,10 @@ def strategy_performance(
                     open_lots.popleft()
             if remaining > 0:
                 accounting_error = f"buy fill is missing for cell {cell_id}"
+                continue
+            if side == "RETIRE":
+                # Selling a stranded position is a strategy-level realization,
+                # not a completed buy-low/sell-high grid cycle.
                 continue
             sold_quantity += qty
             # A catch-up fill may improve on a grid line. Keep the actual
@@ -394,6 +443,8 @@ def strategy_performance(
         "reconfiguration_realized_pnl_usdt": str(reconfiguration_realized_pnl),
         "manual_flat_realized_pnl_usdt": str(manual_flat_realized_pnl),
         "manual_flat_trading_fees_usdt": str(manual_flat_fees),
+        "retirement_realized_pnl_usdt": str(retirement_realized_pnl),
+        "retirement_trading_fees_usdt": str(retirement_fees),
         "trend_and_execution_pnl_usdt": str(account_gross - grid_gross),
         "net_grid_profit_usdt": None if net is None else str(net),
         "cell_net_grid_profit_usdt": cell_net,

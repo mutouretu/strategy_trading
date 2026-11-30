@@ -1269,6 +1269,76 @@ class SQLiteStore:
                 self._cell_values(cell, utc_now()),
             )
 
+    def retire_fixed_cells_after_sale(
+        self,
+        strategy_id: str,
+        threshold: Decimal,
+        allocations: dict[str, Decimal],
+        order_id: int,
+        traded_at_ms: int,
+    ) -> None:
+        """Close selected logical lots after their aggregate exchange sale fills.
+
+        The sale is recorded separately from paired grid cycles. This keeps
+        historic grid profit while removing the retired lots from open cost.
+        """
+        if not allocations or any(qty <= 0 for qty in allocations.values()):
+            raise ValueError("retirement requires positive cell allocations")
+        now = utc_now()
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            strategy = conn.execute(
+                "SELECT status, grid_kind, fixed_entry_mode FROM strategies WHERE strategy_id=?",
+                (strategy_id,),
+            ).fetchone()
+            if (strategy is None or strategy["status"] != StrategyStatus.STOPPED.value
+                    or strategy["grid_kind"] != GridKind.FIXED_EQUAL_USDT.value
+                    or strategy["fixed_entry_mode"] != FixedEntryMode.PRICE_TRIGGERED.value):
+                raise ValueError("retirement requires a stopped triggered fixed grid")
+            duplicate = conn.execute(
+                """SELECT 1 FROM events WHERE strategy_id=?
+                   AND event_type='GRID_CELLS_RETIRED'
+                   AND json_extract(payload_json, '$.order_id')=? LIMIT 1""",
+                (strategy_id, order_id),
+            ).fetchone()
+            if duplicate:
+                raise ValueError("sale order was already assigned to retired cells")
+            rows = conn.execute(
+                "SELECT cell_id, buy_price, stage, open_qty, exit_order_id FROM cells WHERE strategy_id=?",
+                (strategy_id,),
+            ).fetchall()
+            cells = {row["cell_id"]: row for row in rows}
+            for cell_id, quantity in allocations.items():
+                row = cells.get(cell_id)
+                if (row is None or Decimal(row["buy_price"]) <= threshold
+                        or row["stage"] not in {
+                            CellStage.PENDING_EXIT.value, CellStage.MANUAL_REVIEW.value,
+                        }
+                        or row["exit_order_id"] is not None
+                        or Decimal(row["open_qty"]) != quantity):
+                    raise ValueError(f"retirement cell changed: {cell_id}")
+            conn.executemany(
+                """UPDATE cells SET stage='untriggered', entry_order_id=NULL,
+                   exit_order_id=NULL, entry_client_id='', exit_client_id='',
+                   open_qty='0', exit_executed_qty='0', entry_filled_at='', updated_at=?
+                   WHERE strategy_id=? AND cell_id=?""",
+                [(now, strategy_id, cell_id) for cell_id in allocations],
+            )
+            conn.executemany(
+                "DELETE FROM upper_seed_slots WHERE strategy_id=? AND cell_id=?",
+                [(strategy_id, cell_id) for cell_id in allocations],
+            )
+            conn.execute(
+                """INSERT INTO events(strategy_id, cell_id, event_type, payload_json, created_at)
+                   VALUES (?, NULL, 'GRID_CELLS_RETIRED', ?, ?)""",
+                (strategy_id, json.dumps({
+                    "order_id": order_id,
+                    "traded_at_ms": traded_at_ms,
+                    "buy_price_threshold": str(threshold),
+                    "allocations": {key: str(value) for key, value in allocations.items()},
+                }), now),
+            )
+
     def delete_cell(self, strategy_id: str, cell_id: str) -> None:
         with self.connection() as conn:
             conn.execute("DELETE FROM cells WHERE strategy_id=? AND cell_id=?", (strategy_id, cell_id))
