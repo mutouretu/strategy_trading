@@ -89,8 +89,13 @@ def quiesce_stopped_orders(store, exchange, config) -> int:
             continue
         order = exchange.get_order(config.symbol, order_id)
         if order.status not in terminal:
-            exchange.cancel_order(config.symbol, order_id)
-            order = exchange.get_order(config.symbol, order_id)
+            order = exchange.cancel_order(config.symbol, order_id)
+        if order.status not in terminal:
+            for delay in (0.25, 1.0, 2.0):
+                time.sleep(delay)
+                order = exchange.get_order(config.symbol, order_id)
+                if order.status in terminal:
+                    break
         if order.status not in terminal:
             raise RuntimeError(f"order {order_id} remained active after cancellation")
         store.settle_reconfiguration_order(config.strategy_id, cell.cell_id, role, order)
