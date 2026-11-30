@@ -264,6 +264,30 @@ class GridService:
                 cell.cell_id: round_down(cell.budget_usdt / cell.buy_price, filters.step_size)
                 for cell in cells if cell.sell_price > mark
             }
+        if current.fixed_entry_mode == FixedEntryMode.PRICE_TRIGGERED and allocations:
+            # A range change can leave a position difference smaller than the
+            # exchange's minimum market order. Keep that dust in the migrated
+            # sell cells instead of submitting an order that must be rejected.
+            difference = sum(allocations.values(), Decimal("0")) - old_qty
+            if (difference and filters.min_notional > 0
+                    and abs(difference) * mark < filters.min_notional):
+                remaining = abs(difference)
+                for cell in sorted(cells, key=lambda item: item.buy_price, reverse=True):
+                    if cell.cell_id not in allocations:
+                        continue
+                    while remaining >= filters.step_size:
+                        adjusted = allocations[cell.cell_id] - (
+                            filters.step_size if difference > 0 else -filters.step_size
+                        )
+                        if (adjusted < filters.min_qty
+                                or adjusted * cell.buy_price < filters.min_notional):
+                            break
+                        allocations[cell.cell_id] = adjusted
+                        remaining -= filters.step_size
+                    if remaining == 0:
+                        break
+                if remaining != 0:
+                    raise ValueError("sub-minimum position difference cannot be allocated to new cells")
         if any(qty < filters.min_qty or qty * cell.buy_price < filters.min_notional
                for cell in cells if (qty := allocations.get(cell.cell_id)) is not None):
             raise ValueError("a new sell-side cell is below the exchange minimum")

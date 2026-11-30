@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from grid_server.application.fixed_engine import FixedGridEngine
 from grid_server.application.grid_performance import strategy_performance
 from grid_server.application.service import GridService
-from grid_server.domain import CellStage, FixedEntryMode, OrderSide, StrategyStatus
+from grid_server.domain import CellStage, FixedEntryMode, OrderSide, StrategyStatus, SymbolFilters
 from grid_server.infrastructure.sqlite_store import SQLiteStore
 from grid_server.infrastructure.binance import BinanceAPIError
 from grid_server.interfaces.api import create_app
@@ -149,6 +149,55 @@ def test_triggered_reconfiguration_carries_only_held_cells_and_bounded_upper_see
         assert store.upper_seed_active_count(config.strategy_id) <= 3
         assert len([cell for cell in store.list_cells(config.strategy_id)
                     if cell.buy_price > exchange.mark and cell.stage == CellStage.PENDING_ENTRY]) <= 3
+
+
+def test_triggered_reconfiguration_keeps_subminimum_adjustment_in_cells() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteStore(Path(directory) / "dust-reconfiguration.sqlite3")
+        exchange = FakeExchange(Decimal("39.20"))
+        exchange.filters = SymbolFilters(
+            tick_size=Decimal("0.01"), step_size=Decimal("0.01"),
+            min_qty=Decimal("0.01"), min_notional=Decimal("5"),
+        )
+        service = GridService(store)
+        config = service.create_fixed(
+            "SOXLUSDT", Decimal("10"), Decimal("100"), 480,
+            Decimal("5000"), Decimal("0.01"),
+            fixed_entry_mode=FixedEntryMode.PRICE_TRIGGERED,
+        )
+        store.mark_started(config.strategy_id)
+        held = sorted(
+            (cell for cell in store.list_cells(config.strategy_id)
+             if cell.buy_price <= exchange.mark),
+            key=lambda cell: cell.buy_price, reverse=True,
+        )[:20]
+        for cell in held:
+            cell.open_qty = Decimal("0.25")
+            cell.stage = CellStage.PENDING_EXIT
+            store.save_cell(cell)
+        store.set_status(config.strategy_id, StrategyStatus.STOPPED)
+        baseline = service.preview_fixed_reconfiguration(
+            config.strategy_id, Decimal("5"), Decimal("50"), 480, exchange,
+            require_quiesced=False,
+        )
+        adjustment = baseline["target_qty"] - baseline["old_qty"]
+        assert adjustment != 0
+        cell = held[0]
+        cell.open_qty += adjustment - Decimal("0.01")
+        store.save_cell(cell)
+        exchange.positions[(config.symbol, "LONG")] = sum(
+            (item.open_qty for item in store.list_cells(config.strategy_id)), Decimal("0")
+        )
+        plan = service.preview_fixed_reconfiguration(
+            config.strategy_id, Decimal("5"), Decimal("50"), 480, exchange,
+        )
+        assert plan["delta_qty"] == 0
+        assert plan["target_qty"] == plan["old_qty"]
+        assert plan["config"].grid_budget_usdt == Decimal("5000")
+        assert len(plan["allocations"]) == 20
+        assert all(qty * next(cell.buy_price for cell in plan["cells"]
+                              if cell.cell_id == cell_id) >= Decimal("5")
+                   for cell_id, qty in plan["allocations"].items())
 
 
 def test_triggered_grid_recovers_initialization_after_transient_error() -> None:
