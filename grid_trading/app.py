@@ -1492,6 +1492,10 @@ def render_trade_activity(strategy_id: str) -> None:
         "北京时间": pd.to_datetime(
             [period["started_at"] for period in periods], utc=True,
         ).tz_convert("Asia/Shanghai"),
+        "周期开始（北京时间）": [
+            datetime.fromisoformat(period["started_at"]).strftime("%Y-%m-%d %H:%M")
+            for period in periods
+        ],
         "成交次数": [int(period["completed_cycles"]) for period in periods],
         "预估平衡价": [
             float(period["estimated_price"]) if period.get("estimated_price") is not None else None
@@ -1502,14 +1506,14 @@ def render_trade_activity(strategy_id: str) -> None:
     bars = alt.Chart(chart).mark_bar(color="#5B8DEF", opacity=0.65).encode(
         x=alt.X("北京时间:T", title="北京时间"),
         y=alt.Y("成交次数:Q", title="4 小时完成买卖轮数"),
-        tooltip=["北京时间:T", "成交次数:Q"],
+        tooltip=["周期开始（北京时间）:N", "成交次数:Q"],
     )
     line = alt.Chart(chart.dropna(subset=["预估平衡价"])).mark_line(
         color="#F0B90B", point=True, strokeWidth=2,
     ).encode(
         x=alt.X("北京时间:T"),
         y=alt.Y("预估平衡价:Q", title="平均预估平衡价 (U)", axis=alt.Axis(orient="right")),
-        tooltip=["北京时间:T", alt.Tooltip("预估平衡价:Q", format=".4f"), "有效采样小时:Q"],
+        tooltip=["周期开始（北京时间）:N", alt.Tooltip("预估平衡价:Q", format=".4f"), "有效采样小时:Q"],
     )
     st.altair_chart(alt.layer(bars, line).resolve_scale(y="independent").properties(height=250), width="stretch")
     st.caption(
