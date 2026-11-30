@@ -70,6 +70,31 @@ class ProjectedBreakEvenTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "unavailable")
 
+    def test_zero_platform_break_even_can_recover_after_lower_buy(self) -> None:
+        result = project_break_even(
+            mark=Decimal("100"), platform_break_even=Decimal("0"),
+            position_qty=Decimal("1"),
+            cells=[
+                cell(1, "95", "105", CellStage.PENDING_EXIT, qty="1"),
+                cell(2, "90", "95", CellStage.PENDING_ENTRY, budget="90"),
+            ],
+            filters=self.filters,
+        )
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["estimated_price"], "45")
+        self.assertEqual(result["buy_count"], 1)
+
+    def test_negative_platform_break_even_without_buys_has_no_positive_root(self) -> None:
+        result = project_break_even(
+            mark=Decimal("100"), platform_break_even=Decimal("-1"),
+            position_qty=Decimal("1"),
+            cells=[cell(1, "95", "105", CellStage.PENDING_EXIT, qty="1")],
+            filters=self.filters,
+        )
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIsNone(result["estimated_price"])
+        self.assertEqual(result["platform_break_even"], "-1")
+
 
 class FourHourBreakEvenActivityTests(unittest.TestCase):
     def test_average_hourly_samples_and_cycle_count_share_beijing_period(self) -> None:

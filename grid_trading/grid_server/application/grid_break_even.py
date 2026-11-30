@@ -50,8 +50,10 @@ def project_break_even(
     into one current cost basis.  Only fills *after* this snapshot are replayed.
     Untriggered cells are deliberately excluded: they have no buy order yet.
     """
-    if mark <= 0 or platform_break_even <= 0 or position_qty <= 0:
-        raise ValueError("mark, platform break-even and position quantity must be positive")
+    if (not mark.is_finite() or mark <= 0
+            or not platform_break_even.is_finite()
+            or not position_qty.is_finite() or position_qty <= 0):
+        raise ValueError("mark and position quantity must be positive; platform break-even must be finite")
     if filters.step_size <= 0:
         raise ValueError("quantity step must be positive")
 
@@ -103,12 +105,18 @@ def project_break_even(
     else:
         candidate = cost / qty if qty > 0 else None
 
-    found = candidate is not None and (
+    found = candidate is not None and candidate > 0 and (
         candidate >= cursor if direction == "up" else candidate <= cursor
     )
+    if found:
+        reason = None
+    elif candidate is not None and candidate <= 0:
+        reason = "当前订单路径内没有正价位回本点"
+    else:
+        reason = "沿当前方向走完可预计订单后没有剩余仓位或未出现回本价"
     return {
         "status": "ok" if found else "unavailable",
-        "reason": None if found else "沿当前方向走完可预计订单后没有剩余仓位或未出现回本价",
+        "reason": reason,
         "direction": direction,
         "estimated_price": str(candidate) if found else None,
         "platform_break_even": str(platform_break_even),

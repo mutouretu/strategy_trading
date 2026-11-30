@@ -136,6 +136,13 @@ class APITests(unittest.TestCase):
             strategy_id, "2000-01-01T00:00:00+00:00", "2100-01-01T00:00:00+00:00",
         ), first_samples)
 
+        self.exchange.get_position_prices = lambda symbol, side="LONG": (
+            Decimal("90"), Decimal("0"),
+        )
+        zero_break_even = self.client.get(f"/strategies/{strategy_id}/projected-break-even")
+        self.assertEqual(zero_break_even.status_code, 200, zero_break_even.text)
+        self.assertEqual(zero_break_even.json()["platform_break_even"], "0")
+
         activity = self.client.get(f"/strategies/{strategy_id}/break-even-activity")
         self.assertEqual(activity.status_code, 200, activity.text)
         self.assertEqual(activity.json()["period_hours"], 4)
