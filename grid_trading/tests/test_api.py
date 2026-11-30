@@ -142,6 +142,10 @@ class APITests(unittest.TestCase):
         zero_break_even = self.client.get(f"/strategies/{strategy_id}/projected-break-even")
         self.assertEqual(zero_break_even.status_code, 200, zero_break_even.text)
         self.assertEqual(zero_break_even.json()["platform_break_even"], "0")
+        self.exchange.mark = Decimal("0")
+        zero_mark = self.client.get(f"/strategies/{strategy_id}/projected-break-even")
+        self.assertEqual(zero_mark.status_code, 200, zero_mark.text)
+        self.assertEqual(zero_mark.json()["status"], "unavailable")
 
         activity = self.client.get(f"/strategies/{strategy_id}/break-even-activity")
         self.assertEqual(activity.status_code, 200, activity.text)

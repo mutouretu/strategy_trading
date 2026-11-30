@@ -25,10 +25,13 @@ def current_break_even_projection(
          and position.position_side.upper() in {side, "BOTH"}),
         Decimal("0"),
     )
-    if break_even is None or qty <= 0:
+    if break_even is None or not break_even.is_finite() or qty <= 0:
         return {"status": "unavailable", "reason": "平台当前没有可用的持仓损益两平价"}
+    observed_mark = mark if mark is not None else exchange.get_mark_price(config.symbol)
+    if not observed_mark.is_finite() or observed_mark <= 0:
+        return {"status": "unavailable", "reason": "当前标记价不可用"}
     return project_break_even(
-        mark=mark if mark is not None else exchange.get_mark_price(config.symbol),
+        mark=observed_mark,
         platform_break_even=break_even,
         position_qty=qty,
         cells=store.list_cells(config.strategy_id),
