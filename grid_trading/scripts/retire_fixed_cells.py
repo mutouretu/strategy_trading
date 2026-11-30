@@ -52,8 +52,8 @@ def held_cells(store, config, threshold: Decimal):
     cells = store.list_cells(config.strategy_id)
     target = [cell for cell in cells if cell.buy_price > threshold and cell.open_qty > 0]
     if any(cell.stage not in {CellStage.PENDING_EXIT, CellStage.MANUAL_REVIEW}
-           or cell.exit_order_id is not None for cell in target):
-        raise ValueError("a target cell has a live exit or unexpected state; reconcile it first")
+           for cell in target):
+        raise ValueError("a target cell has an unexpected state; reconcile it first")
     if any(cell.buy_price > threshold and cell.stage == CellStage.PENDING_ENTRY
            and cell.entry_order_id is not None for cell in cells):
         raise ValueError("a target cell has a live entry; cancel and reconcile it first")
@@ -97,6 +97,7 @@ def main() -> int:
         "venue": venue.value, "strategy_id": config.strategy_id,
         "status": config.status.value, "threshold_buy_price": str(args.above_buy),
         "mark_price": str(mark), "target_cells": len(target),
+        "target_exit_orders": sum(cell.exit_order_id is not None for cell in target),
         "target_quantity": str(held), "target_notional_at_mark": str(held * mark),
         "logical_total_quantity": str(logical), "platform_total_quantity": str(platform),
     }
@@ -107,6 +108,40 @@ def main() -> int:
         raise ValueError("stop the strategy and confirm a nonempty target before applying")
     if args.journal is None:
         raise ValueError("--journal is required for --apply")
+    if logical != platform and not args.journal.exists():
+        raise ValueError("platform and logical position differ; reconcile before planning a sale")
+    for cell in target:
+        if cell.exit_order_id is None:
+            continue
+        order = exchange.get_order(config.symbol, cell.exit_order_id)
+        if order.status not in {
+            OrderStatus.FILLED, OrderStatus.CANCELED,
+            OrderStatus.EXPIRED, OrderStatus.REJECTED,
+        }:
+            exchange.cancel_order(config.symbol, order.order_id)
+            order = exchange.get_order(config.symbol, order.order_id)
+        if order.status not in {
+            OrderStatus.FILLED, OrderStatus.CANCELED,
+            OrderStatus.EXPIRED, OrderStatus.REJECTED,
+        }:
+            raise RuntimeError(f"target exit {order.order_id} is not terminal")
+        store.settle_reconfiguration_order(config.strategy_id, cell.cell_id, "exit", order)
+    for cell in store.list_cells(config.strategy_id):
+        if (cell.buy_price > args.above_buy and cell.stage == CellStage.PENDING_ENTRY
+                and cell.open_qty == 0 and cell.exit_order_id is None):
+            cell.stage = CellStage.UNTRIGGERED
+            cell.entry_order_id = None
+            cell.entry_client_id = ""
+            store.save_cell(cell)
+    cells, target = held_cells(store, config, args.above_buy)
+    logical = sum((cell.open_qty for cell in cells), Decimal("0"))
+    held = sum((cell.open_qty for cell in target), Decimal("0"))
+    platform = position_quantity(exchange, config.symbol)
+    if logical != platform:
+        raise ValueError("platform and logical position differ after settling target exits")
+    if not target or held <= 0:
+        print(json.dumps({"already_closed": True, "retired_cells": 0}))
+        return 0
     if args.journal.exists():
         journal = json.loads(args.journal.read_text())
         if (journal["strategy_id"] != config.strategy_id
@@ -115,8 +150,6 @@ def main() -> int:
                 or journal["allocations"] != {cell.cell_id: str(cell.open_qty) for cell in target}):
             raise ValueError("existing journal does not match current target cells")
     else:
-        if platform != logical:
-            raise ValueError("platform and logical position differ; reconcile before planning a sale")
         journal = {
             "venue": venue.value, "strategy_id": config.strategy_id,
             "threshold_buy_price": str(args.above_buy),
