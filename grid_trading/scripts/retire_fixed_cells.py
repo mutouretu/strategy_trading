@@ -71,6 +71,36 @@ def persist_journal(path: Path, data: dict) -> None:
     temporary.replace(path)
 
 
+def quiesce_stopped_orders(store, exchange, config) -> int:
+    """Cancel every managed symbol order and book any final partial fills."""
+    terminal = {
+        OrderStatus.FILLED, OrderStatus.CANCELED,
+        OrderStatus.EXPIRED, OrderStatus.REJECTED,
+    }
+    settled = 0
+    for cell in store.list_cells(config.strategy_id):
+        if cell.stage == CellStage.PENDING_ENTRY:
+            role, order_id = "entry", cell.entry_order_id
+        elif cell.stage == CellStage.PENDING_EXIT:
+            role, order_id = "exit", cell.exit_order_id
+        else:
+            continue
+        if order_id is None:
+            continue
+        order = exchange.get_order(config.symbol, order_id)
+        if order.status not in terminal:
+            exchange.cancel_order(config.symbol, order_id)
+            order = exchange.get_order(config.symbol, order_id)
+        if order.status not in terminal:
+            raise RuntimeError(f"order {order_id} remained active after cancellation")
+        store.settle_reconfiguration_order(config.strategy_id, cell.cell_id, role, order)
+        settled += 1
+    residual = exchange.get_open_orders(config.symbol)
+    if residual:
+        raise RuntimeError(f"{len(residual)} symbol orders remain; keep the strategy stopped")
+    return settled
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--venue", required=True, choices=("binance", "okx"))
@@ -108,24 +138,9 @@ def main() -> int:
         raise ValueError("stop the strategy and confirm a nonempty target before applying")
     if args.journal is None:
         raise ValueError("--journal is required for --apply")
-    if logical != platform and not args.journal.exists():
-        raise ValueError("platform and logical position differ; reconcile before planning a sale")
-    for cell in target:
-        if cell.exit_order_id is None:
-            continue
-        order = exchange.get_order(config.symbol, cell.exit_order_id)
-        if order.status not in {
-            OrderStatus.FILLED, OrderStatus.CANCELED,
-            OrderStatus.EXPIRED, OrderStatus.REJECTED,
-        }:
-            exchange.cancel_order(config.symbol, order.order_id)
-            order = exchange.get_order(config.symbol, order.order_id)
-        if order.status not in {
-            OrderStatus.FILLED, OrderStatus.CANCELED,
-            OrderStatus.EXPIRED, OrderStatus.REJECTED,
-        }:
-            raise RuntimeError(f"target exit {order.order_id} is not terminal")
-        store.settle_reconfiguration_order(config.strategy_id, cell.cell_id, "exit", order)
+    if not args.journal.exists():
+        settled = quiesce_stopped_orders(store, exchange, config)
+        print(json.dumps({"settled_existing_orders": settled}, sort_keys=True))
     for cell in store.list_cells(config.strategy_id):
         if (cell.buy_price > args.above_buy and cell.stage == CellStage.PENDING_ENTRY
                 and cell.open_qty == 0 and cell.exit_order_id is None):
