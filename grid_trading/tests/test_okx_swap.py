@@ -41,6 +41,26 @@ class QueueSession:
 
 
 class OkxSwapTests(unittest.TestCase):
+    def test_zero_break_even_position_keeps_realized_accounting(self):
+        session = QueueSession([{
+            "instId": "SOXL-USDT-SWAP", "posSide": "long", "pos": "156.07",
+            "avgPx": "41.533836063247946", "bePx": "0",
+            "realizedPnl": "7020.590486712213",
+        }], [{
+            "feeGroup": [{"groupId": "4", "maker": "-0.00016", "taker": "-0.00045"}],
+        }])
+        exchange = OkxSwapExchange("key", "secret", "phrase", session=session)
+        exchange._filters["SOXL-USDT-SWAP"] = SymbolFilters(
+            Decimal("0.01"), Decimal("0.01"), contract_size=Decimal("1"),
+        )
+        exchange._fee_groups["SOXL-USDT-SWAP"] = "4"
+        position = exchange.get_position_accounting("SOXL-USDT-SWAP")
+        self.assertEqual(position.platform_break_even, Decimal("0"))
+        self.assertEqual(position.quantity, Decimal("156.07"))
+        self.assertEqual(position.closing_fee_rate, Decimal("0.00045"))
+        self.assertLess(position.continuous_break_even, Decimal("0"))
+        self.assertEqual(len(session.calls), 2)
+
     def test_contract_units_and_order_status_are_normalized(self):
         instrument = {
             "instId": "ABC-USDT-SWAP", "state": "live", "ctType": "linear",

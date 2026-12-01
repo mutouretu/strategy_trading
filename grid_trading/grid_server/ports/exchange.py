@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol
 
@@ -12,6 +13,27 @@ class OrderNotFoundError(RuntimeError):
 
 class ExchangeExecutionUnknownError(RuntimeError):
     """A write may have reached the exchange but its final result is unknown."""
+
+
+@dataclass(frozen=True)
+class PositionAccountingSnapshot:
+    """One exchange position snapshot for a continuous break-even basis."""
+
+    quantity: Decimal
+    average_price: Decimal
+    platform_break_even: Decimal | None
+    realized_pnl: Decimal | None
+    closing_fee_rate: Decimal | None
+
+    @property
+    def continuous_break_even(self) -> Decimal | None:
+        if (self.quantity <= 0 or self.realized_pnl is None
+                or self.closing_fee_rate is None
+                or not Decimal("0") <= self.closing_fee_rate < Decimal("1")):
+            return None
+        return (self.average_price - self.realized_pnl / self.quantity) / (
+            Decimal("1") - self.closing_fee_rate
+        )
 
 
 class Exchange(Protocol):

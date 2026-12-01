@@ -8,10 +8,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from grid_server.application.grid_activity import four_hour_break_even_activity
-from grid_server.application.grid_break_even import project_break_even
+from grid_server.application.grid_break_even import current_break_even_projection, project_break_even
 from grid_server.application.service import GridService
-from grid_server.domain import CellStage, GridCell, SymbolFilters
+from grid_server.domain import CellStage, GridCell, Mode, SymbolFilters
 from grid_server.infrastructure.sqlite_store import SQLiteStore
+from grid_server.ports.exchange import PositionAccountingSnapshot
 from grid_server.runtime.scheduler import StrategyScheduler
 from tests.fakes import FakeExchange
 
@@ -94,6 +95,36 @@ class ProjectedBreakEvenTests(unittest.TestCase):
         self.assertEqual(result["status"], "unavailable")
         self.assertIsNone(result["estimated_price"])
         self.assertEqual(result["platform_break_even"], "-1")
+
+    def test_okx_position_accounting_recovers_zero_floored_basis(self) -> None:
+        positive = PositionAccountingSnapshot(
+            quantity=Decimal("2.1"), average_price=Decimal("51.1343082886405105"),
+            platform_break_even=Decimal("49.893747395851946"),
+            realized_pnl=Decimal("2.652327466145069"),
+            closing_fee_rate=Decimal("0.00045"),
+        )
+        self.assertLess(
+            abs(positive.continuous_break_even - positive.platform_break_even),
+            Decimal("0.000000000001"),
+        )
+        zero = PositionAccountingSnapshot(
+            quantity=Decimal("1"), average_price=Decimal("100"),
+            platform_break_even=Decimal("0"),
+            realized_pnl=Decimal("110"), closing_fee_rate=Decimal("0"),
+        )
+        exchange = FakeExchange(Decimal("100"))
+        exchange.get_position_accounting = lambda symbol, side: zero
+        store = SimpleNamespace(list_cells=lambda strategy_id: [
+            cell(1, "95", "105", CellStage.PENDING_EXIT, qty="1"),
+            cell(2, "90", "95", CellStage.PENDING_ENTRY, budget="90"),
+        ])
+        config = SimpleNamespace(symbol="SOXL-USDT-SWAP", mode=Mode.LONG, strategy_id="example")
+        result = current_break_even_projection(store, exchange, config)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["platform_break_even"], "0")
+        self.assertEqual(result["accounting_break_even"], "-10")
+        self.assertEqual(result["basis_source"], "position_accounting")
+        self.assertEqual(result["estimated_price"], "40")
 
 
 class FourHourBreakEvenActivityTests(unittest.TestCase):

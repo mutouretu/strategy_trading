@@ -1590,10 +1590,12 @@ def _render_detail_live(strategy_id: str) -> None:
             ("建仓均价", shown_price(entry_price)),
             ("当前价", shown_price(grid["current_price"])),
             ("损益两平价", shown_price(performance.get("position_break_even_price") if performance else None)),
-            ("直线预估平衡价", shown_price(
-                projection.get("estimated_price") if projection and projection.get("status") == "ok" else None
-            )),
         ]
+        if projection and projection.get("basis_source") == "position_accounting":
+            price_items.append(("账本平衡价", shown_price(projection.get("accounting_break_even"))))
+        price_items.append(("直线预估平衡价", shown_price(
+            projection.get("estimated_price") if projection and projection.get("status") == "ok" else None
+        )))
         summary_sections = [("config", config_items), ("prices", price_items)]
     else:
         summary_sections = [

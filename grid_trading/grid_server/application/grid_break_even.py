@@ -17,26 +17,40 @@ def current_break_even_projection(
     side = "LONG" if config.mode == Mode.LONG else "SHORT"
     if side != "LONG":
         return {"status": "unavailable", "reason": "目前仅支持做多固定网格"}
-    _, break_even = exchange.get_position_prices(config.symbol, side)
-    positions = exchange.get_positions()
-    qty = sum(
-        (position.quantity for position in positions
-         if position.symbol == config.symbol
-         and position.position_side.upper() in {side, "BOTH"}),
-        Decimal("0"),
-    )
-    if break_even is None or not break_even.is_finite() or qty <= 0:
+    accounting_getter = getattr(exchange, "get_position_accounting", None)
+    accounting = accounting_getter(config.symbol, side) if accounting_getter else None
+    if accounting is not None:
+        platform_break_even = accounting.platform_break_even
+        qty = accounting.quantity
+    else:
+        _, platform_break_even = exchange.get_position_prices(config.symbol, side)
+        positions = exchange.get_positions()
+        qty = sum(
+            (position.quantity for position in positions
+             if position.symbol == config.symbol
+             and position.position_side.upper() in {side, "BOTH"}),
+            Decimal("0"),
+        )
+    if platform_break_even is None or not platform_break_even.is_finite() or qty <= 0:
         return {"status": "unavailable", "reason": "平台当前没有可用的持仓损益两平价"}
+    reconstructed = accounting.continuous_break_even if accounting is not None else None
+    if platform_break_even == 0 and accounting is not None and reconstructed is None:
+        return {"status": "unavailable", "reason": "当前持仓的累计盈亏或平仓费率不可用，无法还原账本平衡价"}
+    basis = reconstructed if platform_break_even == 0 and reconstructed is not None else platform_break_even
     observed_mark = mark if mark is not None else exchange.get_mark_price(config.symbol)
     if not observed_mark.is_finite() or observed_mark <= 0:
         return {"status": "unavailable", "reason": "当前标记价不可用"}
-    return project_break_even(
+    result = project_break_even(
         mark=observed_mark,
-        platform_break_even=break_even,
+        platform_break_even=basis,
         position_qty=qty,
         cells=store.list_cells(config.strategy_id),
         filters=exchange.get_symbol_filters(config.symbol),
     )
+    result["platform_break_even"] = str(platform_break_even)
+    result["accounting_break_even"] = str(basis)
+    result["basis_source"] = "position_accounting" if basis != platform_break_even else "platform"
+    return result
 
 
 def project_break_even(

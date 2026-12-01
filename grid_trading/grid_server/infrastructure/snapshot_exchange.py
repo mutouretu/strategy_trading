@@ -10,7 +10,7 @@ from ..domain import (
     PositionSnapshot,
     SymbolFilters,
 )
-from ..ports.exchange import Exchange
+from ..ports.exchange import Exchange, PositionAccountingSnapshot
 
 
 class SnapshotExchange:
@@ -130,6 +130,12 @@ class SnapshotExchange:
         self, symbol: str, position_side: str = "LONG",
     ) -> tuple[Decimal | None, Decimal | None]:
         return self.exchange.get_position_prices(symbol, position_side)
+
+    def get_position_accounting(
+        self, symbol: str, position_side: str = "LONG",
+    ) -> PositionAccountingSnapshot | None:
+        getter = getattr(self.exchange, "get_position_accounting", None)
+        return getter(symbol, position_side) if getter else None
 
     def get_available_balance(self, asset: str = "USDT") -> Decimal:
         return self.exchange.get_available_balance(asset)

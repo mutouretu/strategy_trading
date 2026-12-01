@@ -19,7 +19,7 @@ from urllib.parse import urlencode
 import requests
 
 from ..domain import FuturesMarket, OrderSide, OrderSnapshot, OrderStatus, PositionSnapshot, SymbolFilters
-from ..ports.exchange import ExchangeExecutionUnknownError, OrderNotFoundError
+from ..ports.exchange import ExchangeExecutionUnknownError, OrderNotFoundError, PositionAccountingSnapshot
 
 
 class OkxAPIError(RuntimeError):
@@ -304,13 +304,45 @@ class OkxSwapExchange:
                 result.append(PositionSnapshot(symbol, str(row.get("posSide", "")).upper(), abs(contracts) * self.get_symbol_filters(symbol).contract_size))
         return result
 
-    def get_position_prices(self, symbol: str, position_side: str = "LONG") -> tuple[Decimal | None, Decimal | None]:
+    def _position_row(self, symbol: str, position_side: str) -> dict | None:
         self._require_symbol(symbol)
         rows = self._request("GET", "/api/v5/account/positions", {"instId": symbol})
-        row = next((item for item in rows if str(item.get("posSide", "")).upper() == position_side and Decimal(str(item.get("pos") or "0")) != 0), None)
+        return next((item for item in rows
+                     if str(item.get("posSide", "")).upper() == position_side
+                     and Decimal(str(item.get("pos") or "0")) != 0), None)
+
+    def get_position_prices(self, symbol: str, position_side: str = "LONG") -> tuple[Decimal | None, Decimal | None]:
+        row = self._position_row(symbol, position_side)
         if row is None:
             return None, None
         return Decimal(str(row["avgPx"])), Decimal(str(row["bePx"])) if row.get("bePx") else None
+
+    def get_position_accounting(
+        self, symbol: str, position_side: str = "LONG",
+    ) -> PositionAccountingSnapshot | None:
+        row = self._position_row(symbol, position_side)
+        if row is None or row.get("avgPx") in (None, ""):
+            return None
+        quantity = abs(Decimal(str(row["pos"]))) * self.get_symbol_filters(symbol).contract_size
+        raw_break_even = (
+            Decimal(str(row["bePx"])) if row.get("bePx") not in (None, "") else None
+        )
+        realized = (
+            Decimal(str(row["realizedPnl"]))
+            if row.get("realizedPnl") not in (None, "") else None
+        )
+        # OKX reports bePx=0 once cumulative realized P&L overtakes the
+        # remaining basis. Its positive bePx matches this continuous equation
+        # including the current taker fee, so only reconstruct at the floor.
+        closing_fee_rate = (
+            self.get_commission_rates(symbol)[1]
+            if raw_break_even == 0 and realized is not None else None
+        )
+        return PositionAccountingSnapshot(
+            quantity=quantity, average_price=Decimal(str(row["avgPx"])),
+            platform_break_even=raw_break_even, realized_pnl=realized,
+            closing_fee_rate=closing_fee_rate,
+        )
 
     def get_position_entry_price(self, symbol: str, position_side: str = "LONG") -> Decimal | None:
         return self.get_position_prices(symbol, position_side)[0]
