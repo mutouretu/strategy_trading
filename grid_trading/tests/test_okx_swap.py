@@ -206,7 +206,7 @@ class OkxSwapTests(unittest.TestCase):
                     f"/strategies/{strategy_id}/reconfigurations/preview", json=change,
                 )
                 self.assertEqual(plan.status_code, 200, plan.text)
-                self.assertEqual(plan.json()["per_cell_usdt"], "100.00000000")
+                self.assertEqual(plan.json()["per_cell_usdt"], "100")
                 requested = client.post(
                     f"/strategies/{strategy_id}/reconfigurations",
                     json={**change, "request_id": "api-reconfigure-1"},

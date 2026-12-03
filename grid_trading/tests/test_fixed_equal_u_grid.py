@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from grid_server.application.fixed_engine import FixedGridEngine
 from grid_server.application.service import GridService
 from grid_server.domain import (
-    CellStage, FuturesMarket, GridKind, Mode, OrderSide, OrderSnapshot,
+    CellStage, ExchangeVenue, FuturesMarket, GridKind, Mode, OrderSide, OrderSnapshot,
     OrderStatus, StrategyConfig,
 )
 from grid_server.domain.grid import (
@@ -86,6 +86,26 @@ class FixedEqualUGridTests(unittest.TestCase):
         self.assertEqual(
             fixed_cell_budgets(Decimal("10000"), 100), [Decimal("100")] * 100
         )
+
+    def test_okx_initial_budget_uses_whole_usdt_while_later_additions_keep_decimals(self) -> None:
+        service = GridService(self.store)
+        _, okx_cells = service.preview_fixed(
+            "SOXL-USDT-SWAP", Decimal("20"), Decimal("120"), 360,
+            Decimal("250000"), Decimal("0.01"), venue=ExchangeVenue.OKX,
+        )
+        budgets = [cell.budget_usdt for cell in okx_cells]
+        self.assertEqual(budgets.count(Decimal("694")), 200)
+        self.assertEqual(budgets.count(Decimal("695")), 160)
+        self.assertEqual(sum(budgets, Decimal("0")), Decimal("250000"))
+
+        _, binance_cells = service.preview_fixed(
+            "SOXLUSDT", Decimal("20"), Decimal("120"), 360,
+            Decimal("250000"), Decimal("0.01"), venue=ExchangeVenue.BINANCE,
+        )
+        self.assertEqual(binance_cells[0].budget_usdt, Decimal("694.44444444"))
+        later_additions = fixed_cell_budgets(Decimal("1.8923"), 360)
+        self.assertEqual(sum(later_additions, Decimal("0")), Decimal("1.8923"))
+        self.assertNotEqual(later_additions[0], later_additions[0].to_integral_value())
 
     def test_seed_uses_one_buy_and_assigns_its_quantity_to_upper_cells(self) -> None:
         engine = self.make_engine()

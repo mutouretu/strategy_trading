@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 from decimal import Decimal, ROUND_CEILING, ROUND_DOWN, localcontext
 
-from .models import GridCell, GridKind, Mode, StrategyConfig
+from .models import ExchangeVenue, GridCell, GridKind, Mode, StrategyConfig
 
 
 def round_down(value: Decimal, step: Decimal) -> Decimal:
@@ -95,10 +95,24 @@ def fixed_grid_count_for_ratio(lower: Decimal, upper: Decimal, maximum_ratio: De
         return int(intervals.to_integral_value(rounding=ROUND_CEILING))
 
 
-def fixed_cell_budgets(total: Decimal, count: int) -> list[Decimal]:
+def fixed_cell_budgets(
+    total: Decimal, count: int, *, whole_usdt: bool = False,
+) -> list[Decimal]:
     quantum = Decimal("0.00000001")
     if total <= 0 or count < 1 or total != total.quantize(quantum):
         raise ValueError("grid budget must be positive with at most 8 decimals")
+    if whole_usdt:
+        whole = total.to_integral_value(rounding=ROUND_DOWN)
+        if whole < count:
+            raise ValueError("whole-USDT cell budgets require at least 1 USDT per cell")
+        per_cell, extra = divmod(int(whole), count)
+        budgets = [
+            Decimal(per_cell + ((index + 1) * extra // count - index * extra // count))
+            for index in range(count)
+        ]
+        # A later fractional top-up or reinvestment stays fractional.
+        budgets[-1] += total - whole
+        return budgets
     per_cell = (total / Decimal(count)).quantize(quantum, rounding=ROUND_DOWN)
     if per_cell <= 0:
         raise ValueError("grid budget is too small for the grid count")
@@ -124,7 +138,10 @@ def build_fixed_cells(config: StrategyConfig, tick_size: Decimal) -> list[GridCe
     boundaries.append(upper)
     if any(left >= right for left, right in zip(boundaries, boundaries[1:])):
         raise ValueError("grid interval is too narrow for the symbol price tick")
-    budgets = fixed_cell_budgets(config.grid_budget_usdt, config.grid_count)
+    budgets = fixed_cell_budgets(
+        config.grid_budget_usdt, config.grid_count,
+        whole_usdt=config.venue == ExchangeVenue.OKX,
+    )
     return [
         GridCell(
             strategy_id=config.strategy_id,

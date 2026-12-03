@@ -109,7 +109,9 @@ class GridService:
         fixed_entry_mode: FixedEntryMode = FixedEntryMode.SEEDED,
         upper_seed_count: int = 0,
     ) -> tuple[StrategyConfig, list]:
-        budgets = fixed_cell_budgets(grid_budget_usdt, grid_count)
+        budgets = fixed_cell_budgets(
+            grid_budget_usdt, grid_count, whole_usdt=venue == ExchangeVenue.OKX,
+        )
         config = StrategyConfig(
             strategy_id=strategy_id,
             symbol=symbol.strip().upper(),
@@ -196,7 +198,9 @@ class GridService:
         if not current.has_started:
             raise ValueError("strategy must have started before reconfiguration")
         budget = current.grid_budget_usdt if grid_budget_usdt is None else grid_budget_usdt
-        fixed_cell_budgets(budget, grid_count)
+        budgets = fixed_cell_budgets(
+            budget, grid_count, whole_usdt=current.venue == ExchangeVenue.OKX,
+        )
         if require_quiesced and current.status != StrategyStatus.STOPPED:
             raise ValueError("stop the strategy before reconfiguration")
         filters = exchange.get_symbol_filters(current.symbol)
@@ -226,7 +230,7 @@ class GridService:
             upper_price=upper_price,
             grid_count=grid_count,
             grid_ratio=fixed_grid_ratio(lower_price, upper_price, grid_count),
-            order_usdt=fixed_cell_budgets(budget, grid_count)[0],
+            order_usdt=budgets[0],
             grid_budget_usdt=budget,
             grid_generation=current.grid_generation + 1,
             # The old index belongs to the old grid. Map held seed slots to
@@ -449,7 +453,10 @@ class GridService:
         if balance < grid_budget_usdt:
             raise ValueError("available USDT is below the new grid budget")
         filters = exchange.get_symbol_filters(current.symbol)
-        budgets = fixed_cell_budgets(grid_budget_usdt, grid_count)
+        budgets = fixed_cell_budgets(
+            grid_budget_usdt, grid_count,
+            whole_usdt=current.venue == ExchangeVenue.OKX,
+        )
         config = replace(
             current,
             anchor_price=upper_price,
