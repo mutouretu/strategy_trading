@@ -229,6 +229,9 @@ class GridService:
             order_usdt=fixed_cell_budgets(budget, grid_count)[0],
             grid_budget_usdt=budget,
             grid_generation=current.grid_generation + 1,
+            # The old index belongs to the old grid. Map held seed slots to
+            # new indices below, after the replacement grid has been built.
+            upper_seed_frontier=None,
         )
         cells = build_cells(config, filters.tick_size)
         upper_seed_cell_ids: list[str] = []

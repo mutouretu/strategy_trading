@@ -978,7 +978,8 @@ class SQLiteStore:
             conn.execute(
                 """UPDATE strategies SET anchor_price=?, grid_ratio=?, grid_count=?, order_usdt=?,
                     lower_price=?, upper_price=?, grid_budget_usdt=?, grid_generation=?,
-                    upper_seed_frontier=?, updated_at=?
+                    upper_seed_frontier=?, upper_seed_activation_baseline=NULL,
+                    updated_at=?
                    WHERE strategy_id=?""",
                 (str(config.anchor_price), str(config.grid_ratio), config.grid_count,
                  str(config.order_usdt), str(config.lower_price), str(config.upper_price),

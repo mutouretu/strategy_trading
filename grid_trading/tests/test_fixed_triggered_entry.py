@@ -151,6 +151,71 @@ def test_triggered_reconfiguration_carries_only_held_cells_and_bounded_upper_see
                     if cell.buy_price > exchange.mark and cell.stage == CellStage.PENDING_ENTRY]) <= 3
 
 
+def test_reconfiguration_remaps_upper_seed_frontier_when_grid_count_shrinks() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteStore(Path(directory) / "shrinking-grid.sqlite3")
+        exchange = FakeExchange(Decimal("100"))
+        service = GridService(store)
+        config = service.create_fixed(
+            "SOXLUSDT", Decimal("80"), Decimal("120"), 20,
+            Decimal("2000"), Decimal("0.01"),
+            fixed_entry_mode=FixedEntryMode.PRICE_TRIGGERED, upper_seed_count=3,
+        )
+        store.mark_started(config.strategy_id)
+        store.activate_triggered_fixed_grid(config.strategy_id)
+        assert store.arm_upper_seed_cells(config.strategy_id, exchange.mark) == 3
+        old_frontier = store.get_strategy(config.strategy_id).upper_seed_frontier
+        assert old_frontier is not None and old_frontier > 4
+        with store.connection() as conn:
+            conn.execute(
+                "UPDATE strategies SET upper_seed_activation_baseline=? WHERE strategy_id=?",
+                (old_frontier, config.strategy_id),
+            )
+        held = [store.get_cell(config.strategy_id, cell_id)
+                for cell_id in store.list_active_upper_seed_cell_ids(config.strategy_id)]
+        for cell in held:
+            assert cell is not None
+            cell.open_qty = (cell.budget_usdt / cell.buy_price // Decimal("0.001")) * Decimal("0.001")
+            cell.stage = CellStage.PENDING_EXIT
+            store.save_cell(cell)
+        exchange.positions[(config.symbol, "LONG")] = sum(
+            (cell.open_qty for cell in held), Decimal("0"),
+        )
+        store.set_status(config.strategy_id, StrategyStatus.STOPPED)
+
+        plan = service.preview_fixed_reconfiguration(
+            config.strategy_id, Decimal("80"), Decimal("120"), 4, exchange,
+            grid_budget_usdt=Decimal("2000"),
+        )
+        assert plan["config"].upper_seed_frontier is not None
+        assert plan["config"].upper_seed_frontier <= 4
+        delta = plan["delta_qty"]
+        store.reconfigure_fixed_cells(
+            plan["config"], plan["cells"], plan["allocations"],
+            {cell_id: Decimal("0") for cell_id in plan["allocations"]},
+            expected_generation=0, mark=exchange.mark,
+            position_delta_qty=delta,
+            position_delta_order_id=123 if delta else None,
+            upper_seed_cell_ids=plan["upper_seed_cell_ids"],
+        )
+        with store.connection() as conn:
+            baseline = conn.execute(
+                "SELECT upper_seed_activation_baseline FROM strategies WHERE strategy_id=?",
+                (config.strategy_id,),
+            ).fetchone()[0]
+        assert baseline is None
+        store.set_status(config.strategy_id, StrategyStatus.RUNNING)
+        assert store.arm_upper_seed_cells(
+            config.strategy_id, exchange.mark, defer_until_price_advance=True,
+        ) == 0
+        with store.connection() as conn:
+            baseline = conn.execute(
+                "SELECT upper_seed_activation_baseline FROM strategies WHERE strategy_id=?",
+                (config.strategy_id,),
+            ).fetchone()[0]
+        assert baseline <= 4
+
+
 def test_triggered_reconfiguration_keeps_subminimum_adjustment_in_cells() -> None:
     with tempfile.TemporaryDirectory() as directory:
         store = SQLiteStore(Path(directory) / "dust-reconfiguration.sqlite3")
