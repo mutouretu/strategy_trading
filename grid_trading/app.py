@@ -1347,12 +1347,14 @@ def render_fixed_reconfiguration(grid: dict) -> None:
             upper = cols[1].number_input("上限", min_value=0.01, value=float(grid["upper_price"]), format="%.2f")
             count = cols[2].number_input("单元格数", min_value=1, max_value=500, value=grid["grid_count"], step=1)
             budget = cols[3].number_input("总预算 (U)", min_value=0.01, value=float(grid["grid_budget_usdt"]), format="%.8f")
+            preserve_position = st.checkbox("保留现有仓位，将多余数量分配到上方卖格", value=False)
             preview_clicked = st.form_submit_button("预览重配")
         state_key = f"reconfig_preview_{strategy_id}"
         if preview_clicked:
             payload = {
                 "lower_price": str(lower), "upper_price": str(upper),
                 "grid_count": int(count), "grid_budget_usdt": str(budget),
+                "preserve_position": preserve_position,
             }
             try:
                 details = backend().preview_reconfiguration(strategy_id, payload)
@@ -1374,7 +1376,12 @@ def render_fixed_reconfiguration(grid: dict) -> None:
             f"当前仓位 {details['actual_qty']} → 目标 {details['target_qty']} "
             f"{base_asset(grid['symbol'])}（按预览价调仓约 {Decimal(details['delta_notional_usdt']):+.2f} U）"
         )
-        st.caption("确认后会暂时停止该交易所调度、撤销并结算旧挂单，按冻结后的实际仓位调仓，再恢复同一策略。")
+        if details.get("preserve_position"):
+            st.caption(
+                f"保留仓位：额外 {details['carry_qty']} {base_asset(grid['symbol'])} "
+                f"分配到 {details['carry_cell_count']} 个更高卖格。"
+            )
+        st.caption("确认后会暂时停止该交易所调度、撤销并结算旧挂单，按冻结后的实际仓位重配，再恢复同一策略。")
         if st.button("确认并执行重配", type="primary", key=f"apply_reconfig_{strategy_id}"):
             try:
                 action = backend().request_reconfiguration(

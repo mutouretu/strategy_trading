@@ -26,19 +26,22 @@ class FixedReconfigurationWorkflow:
     def request(
         self, action_id: str, strategy_id: str, lower_price: Decimal,
         upper_price: Decimal, grid_count: int, grid_budget_usdt: Decimal,
+        preserve_position: bool = False,
     ) -> dict:
         return self.store.request_fixed_reconfiguration(
             action_id, strategy_id, lower_price, upper_price,
-            grid_count, grid_budget_usdt,
+            grid_count, grid_budget_usdt, preserve_position,
         )
 
     def preview(
         self, strategy_id: str, lower_price: Decimal,
         upper_price: Decimal, grid_count: int, grid_budget_usdt: Decimal,
+        preserve_position: bool = False,
     ) -> dict:
         plan = self.service.preview_fixed_reconfiguration(
             strategy_id, lower_price, upper_price, grid_count, self.exchange,
-            grid_budget_usdt=grid_budget_usdt, require_quiesced=False,
+            grid_budget_usdt=grid_budget_usdt, preserve_position=preserve_position,
+            require_quiesced=False,
         )
         return self._public_plan(plan)
 
@@ -66,6 +69,11 @@ class FixedReconfigurationWorkflow:
             "immediate_buy_usdt": str(plan["immediate_buy_usdt"]),
             "upper_seed_cell_count": len(plan["upper_seed_cell_ids"]),
             "upper_seed_frontier": config.upper_seed_frontier,
+            "preserve_position": plan["preserve_position"],
+            "carry_cell_ids": plan["carry_cell_ids"],
+            "carry_cell_count": len(plan["carry_cell_ids"]),
+            "carry_qty": str(sum((plan["allocations"][cell_id]
+                                  for cell_id in plan["carry_cell_ids"]), Decimal("0"))),
         }
 
     def _quiesce_orders(self, strategy_id: str) -> None:
@@ -124,6 +132,7 @@ class FixedReconfigurationWorkflow:
                 strategy_id, Decimal(action["lower_price"]), Decimal(action["upper_price"]),
                 int(action["grid_count"]), self.exchange,
                 grid_budget_usdt=Decimal(action["grid_budget_usdt"]),
+                preserve_position=bool(action["preserve_position"]),
                 require_quiesced=False,
             )
             required = (preflight["immediate_buy_usdt"]
@@ -143,7 +152,10 @@ class FixedReconfigurationWorkflow:
             strategy_id, Decimal(action["lower_price"]), Decimal(action["upper_price"]),
             int(action["grid_count"]), self.exchange,
             grid_budget_usdt=Decimal(action["grid_budget_usdt"]),
+            preserve_position=bool(action["preserve_position"]),
         )
+        if action["preserve_position"] and plan["delta_qty"] != 0:
+            raise ValueError("position-preserving reconfiguration cannot submit an adjustment order")
         coverage = sync_strategy_trades(self.store, self.exchange, current)
         performance = strategy_performance(self.store, current, coverage_complete=coverage)
         if not coverage or not performance["accounting_complete"]:
@@ -169,6 +181,7 @@ class FixedReconfigurationWorkflow:
             action["strategy_id"], Decimal(action["lower_price"]),
             Decimal(action["upper_price"]), int(action["grid_count"]), self.exchange,
             grid_budget_usdt=Decimal(action["grid_budget_usdt"]),
+            preserve_position=bool(action["preserve_position"]),
             allow_adjusted_position=True,
             mark_override=Decimal(frozen["mark"]),
         )
@@ -176,6 +189,7 @@ class FixedReconfigurationWorkflow:
                 or str(plan["target_qty"]) != frozen["target_qty"]
                 or plan["new_sell_cell_ids"] != frozen["new_sell_cell_ids"]
                 or plan["upper_seed_cell_ids"] != frozen["upper_seed_cell_ids"]
+                or plan["carry_cell_ids"] != frozen.get("carry_cell_ids", [])
                 or plan["config"].upper_seed_frontier != frozen["upper_seed_frontier"]
                 or plan["config"].grid_generation != int(frozen["grid_generation"])):
             raise ValueError("frozen migration plan no longer matches old cells")
@@ -193,6 +207,8 @@ class FixedReconfigurationWorkflow:
             action = self._prepare(action)
         plan = self._frozen_plan(action)
         delta = plan["delta_qty"]
+        if action["preserve_position"] and delta != 0:
+            raise ValueError("position-preserving reconfiguration cannot submit an adjustment order")
         if (action["status"] == "planned"
                 and plan["config"].fixed_entry_mode == FixedEntryMode.PRICE_TRIGGERED):
             required = (plan["immediate_buy_usdt"]

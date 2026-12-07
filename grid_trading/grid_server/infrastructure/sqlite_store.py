@@ -303,6 +303,7 @@ class SQLiteStore:
                     upper_price TEXT NOT NULL,
                     grid_count INTEGER NOT NULL,
                     grid_budget_usdt TEXT NOT NULL,
+                    preserve_position INTEGER NOT NULL DEFAULT 0,
                     status TEXT NOT NULL CHECK(status IN (
                         'requested', 'planned', 'submitted', 'applied', 'manual_review', 'aborted'
                     )),
@@ -485,6 +486,13 @@ class SQLiteStore:
             if "planned_allocations_json" not in action_columns:
                 conn.execute(
                     "ALTER TABLE capital_actions ADD COLUMN planned_allocations_json TEXT"
+                )
+            reconfiguration_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(fixed_reconfigurations)")
+            }
+            if "preserve_position" not in reconfiguration_columns:
+                conn.execute(
+                    "ALTER TABLE fixed_reconfigurations ADD COLUMN preserve_position INTEGER NOT NULL DEFAULT 0"
                 )
             conn.execute(
                 """
@@ -755,6 +763,7 @@ class SQLiteStore:
     def request_fixed_reconfiguration(
         self, action_id: str, strategy_id: str, lower_price: Decimal,
         upper_price: Decimal, grid_count: int, grid_budget_usdt: Decimal,
+        preserve_position: bool = False,
     ) -> dict:
         if not action_id or len(action_id) > 80 or not 1 <= grid_count <= 500:
             raise ValueError("invalid reconfiguration request")
@@ -772,7 +781,8 @@ class SQLiteStore:
                         or Decimal(existing["lower_price"]) != lower_price
                         or Decimal(existing["upper_price"]) != upper_price
                         or int(existing["grid_count"]) != grid_count
-                        or Decimal(existing["grid_budget_usdt"]) != grid_budget_usdt):
+                        or Decimal(existing["grid_budget_usdt"]) != grid_budget_usdt
+                        or bool(existing["preserve_position"]) != preserve_position):
                     raise ValueError("reconfiguration request ID was reused with different parameters")
                 return dict(existing)
             strategy = conn.execute(
@@ -786,10 +796,11 @@ class SQLiteStore:
             conn.execute(
                 """INSERT INTO fixed_reconfigurations(
                     id, strategy_id, expected_generation, lower_price, upper_price,
-                    grid_count, grid_budget_usdt, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?)""",
+                    grid_count, grid_budget_usdt, preserve_position, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?)""",
                 (action_id, strategy_id, int(strategy["grid_generation"]),
-                 str(lower_price), str(upper_price), grid_count, str(grid_budget_usdt), now, now),
+                 str(lower_price), str(upper_price), grid_count, str(grid_budget_usdt),
+                 int(preserve_position), now, now),
             )
             return dict(conn.execute(
                 "SELECT * FROM fixed_reconfigurations WHERE id=?", (action_id,),

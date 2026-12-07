@@ -97,6 +97,7 @@ class FixedReconfigurationInput(BaseModel):
     upper_price: Decimal = Field(gt=0)
     grid_count: int = Field(ge=1, le=500)
     grid_budget_usdt: Decimal = Field(gt=0)
+    preserve_position: bool = False
 
 
 class FixedReconfigurationRequest(FixedReconfigurationInput):
@@ -758,7 +759,7 @@ def create_app(
                 store, service, exchange_for(FuturesMarket.USDM)
             ).preview(
                 strategy_id, data.lower_price, data.upper_price,
-                data.grid_count, data.grid_budget_usdt,
+                data.grid_count, data.grid_budget_usdt, data.preserve_position,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="strategy not found") from exc
@@ -774,7 +775,7 @@ def create_app(
                 store, service, exchange_for(FuturesMarket.USDM)
             ).request(
                 data.request_id, strategy_id, data.lower_price, data.upper_price,
-                data.grid_count, data.grid_budget_usdt,
+                data.grid_count, data.grid_budget_usdt, data.preserve_position,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="strategy not found") from exc

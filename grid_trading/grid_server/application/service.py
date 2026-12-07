@@ -184,6 +184,7 @@ class GridService:
         self, strategy_id: str, lower_price: Decimal, upper_price: Decimal,
         grid_count: int, exchange: Exchange, *,
         grid_budget_usdt: Decimal | None = None,
+        preserve_position: bool = False,
         allow_adjusted_position: bool = False,
         require_quiesced: bool = True,
         mark_override: Decimal | None = None,
@@ -295,6 +296,37 @@ class GridService:
                         break
                 if remaining != 0:
                     raise ValueError("sub-minimum position difference cannot be allocated to new cells")
+        carry_cell_ids: list[str] = []
+        if preserve_position:
+            if current.fixed_entry_mode != FixedEntryMode.PRICE_TRIGGERED:
+                raise ValueError("position-preserving reconfiguration requires triggered entry")
+            surplus = old_qty - sum(allocations.values(), Decimal("0"))
+            if surplus < 0:
+                raise ValueError("new held cells require an additional position; cannot preserve quantity")
+            highest_held_index = max(
+                (cell.index for cell in cells if cell.cell_id in allocations), default=0,
+            )
+            for cell in cells:
+                if surplus == 0:
+                    break
+                if cell.index <= highest_held_index or cell.buy_price <= mark:
+                    continue
+                capacity = round_down(cell.budget_usdt / cell.buy_price, filters.step_size)
+                if capacity < filters.min_qty or capacity * cell.buy_price < filters.min_notional:
+                    continue
+                qty = min(surplus, capacity)
+                if qty < filters.min_qty or qty * cell.buy_price < filters.min_notional:
+                    if not carry_cell_ids:
+                        raise ValueError("surplus position is below the exchange minimum")
+                    # Put exchange dust on the preceding carried cell rather
+                    # than creating an untradeable sell order.
+                    allocations[carry_cell_ids[-1]] += qty
+                else:
+                    allocations[cell.cell_id] = qty
+                    carry_cell_ids.append(cell.cell_id)
+                surplus -= qty
+            if surplus:
+                raise ValueError("upper cells cannot hold the entire existing position")
         if any(qty < filters.min_qty or qty * cell.buy_price < filters.min_notional
                for cell in cells if (qty := allocations.get(cell.cell_id)) is not None):
             raise ValueError("a new sell-side cell is below the exchange minimum")
@@ -327,6 +359,8 @@ class GridService:
             "delta_qty": target_qty - old_qty,
             "new_sell_cell_ids": list(allocations),
             "upper_seed_cell_ids": upper_seed_cell_ids,
+            "preserve_position": preserve_position,
+            "carry_cell_ids": carry_cell_ids,
             "unallocated_downside_usdt": unallocated_downside_usdt,
             "immediate_buy_usdt": immediate_buy_usdt,
         }
@@ -341,12 +375,14 @@ class GridService:
             config.strategy_id, config.lower_price, config.upper_price,
             config.grid_count, exchange,
             grid_budget_usdt=config.grid_budget_usdt,
+            preserve_position=plan.get("preserve_position", False),
             allow_adjusted_position=True, mark_override=plan["mark"],
         )
         if (fresh["old_qty"] != plan["old_qty"]
                 or fresh["target_qty"] != plan["target_qty"]
                 or fresh["new_sell_cell_ids"] != plan["new_sell_cell_ids"]
                 or fresh["upper_seed_cell_ids"] != plan["upper_seed_cell_ids"]
+                or fresh["carry_cell_ids"] != plan.get("carry_cell_ids", [])
                 or fresh["config"].upper_seed_frontier != config.upper_seed_frontier
                 or fresh["config"].grid_generation != config.grid_generation):
             raise ValueError("reconfiguration preview is stale")
