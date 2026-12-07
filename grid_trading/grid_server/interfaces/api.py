@@ -753,8 +753,6 @@ def create_app(
     @app.post("/strategies/{strategy_id}/reconfigurations/preview")
     def preview_reconfiguration(strategy_id: str, data: FixedReconfigurationInput) -> dict:
         try:
-            if venue != ExchangeVenue.OKX:
-                raise ValueError("reconfiguration workflow currently supports OKX only")
             return FixedReconfigurationWorkflow(
                 store, service, exchange_for(FuturesMarket.USDM)
             ).preview(
@@ -769,8 +767,6 @@ def create_app(
     @app.post("/strategies/{strategy_id}/reconfigurations", status_code=202)
     def request_reconfiguration(strategy_id: str, data: FixedReconfigurationRequest) -> dict:
         try:
-            if venue != ExchangeVenue.OKX:
-                raise ValueError("reconfiguration workflow currently supports OKX only")
             return FixedReconfigurationWorkflow(
                 store, service, exchange_for(FuturesMarket.USDM)
             ).request(
@@ -785,8 +781,6 @@ def create_app(
     @app.post("/strategies/{strategy_id}/reconfigurations/{action_id}/execute")
     def execute_reconfiguration(strategy_id: str, action_id: str) -> dict:
         try:
-            if venue != ExchangeVenue.OKX:
-                raise ValueError("reconfiguration workflow currently supports OKX only")
             action = store.get_fixed_reconfiguration(action_id)
             if action is None or action["strategy_id"] != strategy_id:
                 raise KeyError(action_id)
@@ -801,8 +795,6 @@ def create_app(
     @app.post("/strategies/{strategy_id}/reconfigurations/{action_id}/abort")
     def abort_reconfiguration(strategy_id: str, action_id: str) -> dict:
         try:
-            if venue != ExchangeVenue.OKX:
-                raise ValueError("reconfiguration workflow currently supports OKX only")
             action = store.get_fixed_reconfiguration(action_id)
             if action is None or action["strategy_id"] != strategy_id:
                 raise KeyError(action_id)

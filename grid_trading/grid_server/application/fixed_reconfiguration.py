@@ -8,6 +8,7 @@ from decimal import Decimal
 
 from ..domain import FixedEntryMode, OrderSide, OrderStatus, StrategyStatus
 from ..ports.exchange import Exchange, ExchangeExecutionUnknownError, OrderNotFoundError
+from ..infrastructure.binance import BinanceAPIError
 from ..infrastructure.okx import OkxAPIError
 from ..infrastructure.sqlite_store import SQLiteStore
 from .grid_performance import strategy_performance, sync_strategy_trades
@@ -228,7 +229,7 @@ class FixedReconfigurationWorkflow:
                 )
             except ExchangeExecutionUnknownError:
                 order_id = None
-            except OkxAPIError as exc:
+            except (BinanceAPIError, OkxAPIError) as exc:
                 self.store.mark_fixed_reconfiguration_review(action_id, str(exc))
                 raise
             if order_id is not None:

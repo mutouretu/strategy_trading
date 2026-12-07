@@ -1304,7 +1304,7 @@ def render_fixed_topup_form(strategy_id: str) -> None:
 
 
 def render_fixed_reconfiguration(grid: dict) -> None:
-    if grid["venue"] != "okx" or not grid["has_started"]:
+    if grid["venue"] not in {"okx", "binance"} or not grid["has_started"]:
         return
     strategy_id = grid["id"]
     with st.expander("调整网格范围与单元格", expanded=False):

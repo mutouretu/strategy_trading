@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 from grid_server.application.fixed_reconfiguration import FixedReconfigurationWorkflow
 from grid_server.application.grid_performance import strategy_performance
 from grid_server.application.service import GridService
@@ -258,14 +260,17 @@ def test_triggered_workflow_keeps_history_without_prebuying_upper_range() -> Non
         assert exchange.market_calls <= 1
 
 
-def test_triggered_workflow_carries_surplus_to_upper_cells_without_market_order() -> None:
+@pytest.mark.parametrize("venue", [ExchangeVenue.OKX, ExchangeVenue.BINANCE])
+def test_triggered_workflow_carries_surplus_to_upper_cells_without_market_order(
+    venue: ExchangeVenue,
+) -> None:
     with tempfile.TemporaryDirectory() as directory:
-        store = SQLiteStore(Path(directory) / "carry.sqlite3", venue=ExchangeVenue.OKX)
+        store = SQLiteStore(Path(directory) / "carry.sqlite3", venue=venue)
         supervisor = Supervisor(store)
         service = GridService(store, supervisor)
         config = service.create_fixed(
             "SOL-USDT-SWAP", Decimal("70"), Decimal("90"), 20,
-            Decimal("2000"), Decimal("0.01"), venue=ExchangeVenue.OKX,
+            Decimal("2000"), Decimal("0.01"), venue=venue,
             fixed_entry_mode=FixedEntryMode.PRICE_TRIGGERED, upper_seed_count=3,
         )
         store.mark_started(config.strategy_id)
