@@ -304,6 +304,7 @@ class SQLiteStore:
                     grid_count INTEGER NOT NULL,
                     grid_budget_usdt TEXT NOT NULL,
                     preserve_position INTEGER NOT NULL DEFAULT 0,
+                    allocation_mode TEXT NOT NULL DEFAULT 'mapped',
                     status TEXT NOT NULL CHECK(status IN (
                         'requested', 'planned', 'submitted', 'applied', 'manual_review', 'aborted'
                     )),
@@ -493,6 +494,10 @@ class SQLiteStore:
             if "preserve_position" not in reconfiguration_columns:
                 conn.execute(
                     "ALTER TABLE fixed_reconfigurations ADD COLUMN preserve_position INTEGER NOT NULL DEFAULT 0"
+                )
+            if "allocation_mode" not in reconfiguration_columns:
+                conn.execute(
+                    "ALTER TABLE fixed_reconfigurations ADD COLUMN allocation_mode TEXT NOT NULL DEFAULT 'mapped'"
                 )
             conn.execute(
                 """
@@ -764,8 +769,11 @@ class SQLiteStore:
         self, action_id: str, strategy_id: str, lower_price: Decimal,
         upper_price: Decimal, grid_count: int, grid_budget_usdt: Decimal,
         preserve_position: bool = False,
+        allocation_mode: str = "mapped",
     ) -> dict:
-        if not action_id or len(action_id) > 80 or grid_count < 1:
+        if (not action_id or len(action_id) > 80 or grid_count < 1
+                or allocation_mode not in {"mapped", "uniform_sells"}
+                or (allocation_mode == "uniform_sells" and not preserve_position)):
             raise ValueError("invalid reconfiguration request")
         from ..domain.grid import fixed_grid_ratio
         if (grid_budget_usdt <= 0
@@ -784,7 +792,8 @@ class SQLiteStore:
                         or Decimal(existing["upper_price"]) != upper_price
                         or int(existing["grid_count"]) != grid_count
                         or Decimal(existing["grid_budget_usdt"]) != grid_budget_usdt
-                        or bool(existing["preserve_position"]) != preserve_position):
+                        or bool(existing["preserve_position"]) != preserve_position
+                        or existing["allocation_mode"] != allocation_mode):
                     raise ValueError("reconfiguration request ID was reused with different parameters")
                 return dict(existing)
             strategy = conn.execute(
@@ -798,11 +807,12 @@ class SQLiteStore:
             conn.execute(
                 """INSERT INTO fixed_reconfigurations(
                     id, strategy_id, expected_generation, lower_price, upper_price,
-                    grid_count, grid_budget_usdt, preserve_position, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?)""",
+                    grid_count, grid_budget_usdt, preserve_position, allocation_mode,
+                    status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?)""",
                 (action_id, strategy_id, int(strategy["grid_generation"]),
                  str(lower_price), str(upper_price), grid_count, str(grid_budget_usdt),
-                 int(preserve_position), now, now),
+                 int(preserve_position), allocation_mode, now, now),
             )
             return dict(conn.execute(
                 "SELECT * FROM fixed_reconfigurations WHERE id=?", (action_id,),
@@ -942,6 +952,10 @@ class SQLiteStore:
                         or Decimal(frozen.get("target_qty", "-1")) != sum(allocations.values(), Decimal("0"))
                         or Decimal(frozen.get("delta_qty", "NaN")) != position_delta_qty
                         or frozen.get("new_sell_cell_ids") != list(allocations)
+                        or ("new_sell_allocations" in frozen
+                            and frozen["new_sell_allocations"] != {
+                                key: str(value) for key, value in allocations.items()
+                            })
                         or frozen.get("upper_seed_cell_ids", []) != seed_ids
                         or frozen.get("upper_seed_frontier") != config.upper_seed_frontier):
                     raise ValueError("persisted reconfiguration plan changed")

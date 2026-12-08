@@ -82,6 +82,58 @@ def test_position_preserving_reconfiguration_uses_high_price_gaps() -> None:
         assert len(plan["upper_seed_cell_ids"]) <= 3
 
 
+def test_uniform_sell_reconfiguration_spreads_existing_qty_without_trading() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteStore(Path(directory) / "uniform-sells.sqlite3", venue=ExchangeVenue.BINANCE)
+        exchange = FakeExchange(Decimal("12"))
+        exchange.filters = SymbolFilters(
+            tick_size=Decimal("0.01"), step_size=Decimal("0.01"),
+            min_qty=Decimal("0.01"), min_notional=Decimal("5"),
+        )
+        service = GridService(store)
+        config = service.create_fixed(
+            "SOXLUSDT", Decimal("10"), Decimal("20"), 8,
+            Decimal("200"), Decimal("0.01"), venue=ExchangeVenue.BINANCE,
+            fixed_entry_mode=FixedEntryMode.PRICE_TRIGGERED, upper_seed_count=3,
+        )
+        store.mark_started(config.strategy_id)
+        held = store.list_cells(config.strategy_id)[-1]
+        held.open_qty = Decimal("5.00")
+        held.stage = CellStage.PENDING_EXIT
+        store.save_cell(held)
+        exchange.positions[(config.symbol, "LONG")] = Decimal("5.00")
+
+        plan = service.preview_fixed_reconfiguration(
+            config.strategy_id, Decimal("10"), Decimal("20"), 8, exchange,
+            grid_budget_usdt=Decimal("200"), preserve_position=True,
+            allocation_mode="uniform_sells", require_quiesced=False,
+        )
+        expected = [cell for cell in plan["cells"] if cell.sell_price > exchange.mark]
+        assert set(plan["allocations"]) == {cell.cell_id for cell in expected}
+        assert sum(plan["allocations"].values(), Decimal("0")) == Decimal("5.00")
+        assert all(
+            Decimal("5") <= plan["allocations"][cell.cell_id] * cell.buy_price
+            <= cell.budget_usdt for cell in expected
+        )
+        assert plan["delta_qty"] == 0
+        assert plan["upper_seed_cell_ids"] == []
+        assert plan["config"].upper_seed_frontier is None
+        assert exchange.calls.get("place_market_order", 0) == 0
+
+        action = store.request_fixed_reconfiguration(
+            "uniform-reconfiguration-1", config.strategy_id,
+            Decimal("10"), Decimal("20"), 8, Decimal("200"), True,
+            "uniform_sells",
+        )
+        assert action["allocation_mode"] == "uniform_sells"
+        with pytest.raises(ValueError, match="reused"):
+            store.request_fixed_reconfiguration(
+                "uniform-reconfiguration-1", config.strategy_id,
+                Decimal("10"), Decimal("20"), 8, Decimal("200"), True,
+                "mapped",
+            )
+
+
 def test_triggered_fixed_grid_starts_without_position_and_pairs_fills() -> None:
     with tempfile.TemporaryDirectory() as directory:
         store = SQLiteStore(Path(directory) / "triggered.sqlite3")

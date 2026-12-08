@@ -98,6 +98,7 @@ class FixedReconfigurationInput(BaseModel):
     grid_count: int = Field(ge=1)
     grid_budget_usdt: Decimal = Field(gt=0)
     preserve_position: bool = False
+    allocation_mode: Literal["mapped", "uniform_sells"] = "mapped"
 
 
 class FixedReconfigurationRequest(FixedReconfigurationInput):
@@ -766,6 +767,7 @@ def create_app(
             ).preview(
                 strategy_id, data.lower_price, data.upper_price,
                 data.grid_count, data.grid_budget_usdt, data.preserve_position,
+                data.allocation_mode,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="strategy not found") from exc
@@ -780,6 +782,7 @@ def create_app(
             ).request(
                 data.request_id, strategy_id, data.lower_price, data.upper_price,
                 data.grid_count, data.grid_budget_usdt, data.preserve_position,
+                data.allocation_mode,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="strategy not found") from exc

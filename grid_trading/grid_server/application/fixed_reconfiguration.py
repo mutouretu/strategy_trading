@@ -28,20 +28,23 @@ class FixedReconfigurationWorkflow:
         self, action_id: str, strategy_id: str, lower_price: Decimal,
         upper_price: Decimal, grid_count: int, grid_budget_usdt: Decimal,
         preserve_position: bool = False,
+        allocation_mode: str = "mapped",
     ) -> dict:
         return self.store.request_fixed_reconfiguration(
             action_id, strategy_id, lower_price, upper_price,
-            grid_count, grid_budget_usdt, preserve_position,
+            grid_count, grid_budget_usdt, preserve_position, allocation_mode,
         )
 
     def preview(
         self, strategy_id: str, lower_price: Decimal,
         upper_price: Decimal, grid_count: int, grid_budget_usdt: Decimal,
         preserve_position: bool = False,
+        allocation_mode: str = "mapped",
     ) -> dict:
         plan = self.service.preview_fixed_reconfiguration(
             strategy_id, lower_price, upper_price, grid_count, self.exchange,
             grid_budget_usdt=grid_budget_usdt, preserve_position=preserve_position,
+            allocation_mode=allocation_mode,
             require_quiesced=False,
         )
         return self._public_plan(plan)
@@ -71,6 +74,17 @@ class FixedReconfigurationWorkflow:
             "upper_seed_cell_count": len(plan["upper_seed_cell_ids"]),
             "upper_seed_frontier": config.upper_seed_frontier,
             "preserve_position": plan["preserve_position"],
+            "allocation_mode": plan["allocation_mode"],
+            "sell_notional_min_usdt": str(min(
+                (cell.sell_price * plan["allocations"][cell.cell_id]
+                 for cell in plan["cells"] if cell.cell_id in plan["allocations"]),
+                default=Decimal("0"),
+            )),
+            "sell_notional_max_usdt": str(max(
+                (cell.sell_price * plan["allocations"][cell.cell_id]
+                 for cell in plan["cells"] if cell.cell_id in plan["allocations"]),
+                default=Decimal("0"),
+            )),
             "carry_cell_ids": plan["carry_cell_ids"],
             "carry_cell_count": len(plan["carry_cell_ids"]),
             "carry_qty": str(sum((plan["allocations"][cell_id]
@@ -134,6 +148,7 @@ class FixedReconfigurationWorkflow:
                 int(action["grid_count"]), self.exchange,
                 grid_budget_usdt=Decimal(action["grid_budget_usdt"]),
                 preserve_position=bool(action["preserve_position"]),
+                allocation_mode=action["allocation_mode"],
                 require_quiesced=False,
             )
             required = (preflight["immediate_buy_usdt"]
@@ -154,6 +169,7 @@ class FixedReconfigurationWorkflow:
             int(action["grid_count"]), self.exchange,
             grid_budget_usdt=Decimal(action["grid_budget_usdt"]),
             preserve_position=bool(action["preserve_position"]),
+            allocation_mode=action["allocation_mode"],
         )
         if action["preserve_position"] and plan["delta_qty"] != 0:
             raise ValueError("position-preserving reconfiguration cannot submit an adjustment order")
@@ -167,6 +183,7 @@ class FixedReconfigurationWorkflow:
         frozen = {
             **self._public_plan(plan),
             "new_sell_cell_ids": plan["new_sell_cell_ids"],
+            "new_sell_allocations": {key: str(value) for key, value in plan["allocations"].items()},
             "upper_seed_cell_ids": plan["upper_seed_cell_ids"],
             "baseline_net_grid_profit_usdt": performance["net_grid_profit_usdt"],
             "baseline_completed_cycles": performance["completed_cycles"],
@@ -183,12 +200,16 @@ class FixedReconfigurationWorkflow:
             Decimal(action["upper_price"]), int(action["grid_count"]), self.exchange,
             grid_budget_usdt=Decimal(action["grid_budget_usdt"]),
             preserve_position=bool(action["preserve_position"]),
+            allocation_mode=action["allocation_mode"],
             allow_adjusted_position=True,
             mark_override=Decimal(frozen["mark"]),
         )
         if (str(plan["old_qty"]) != frozen["old_qty"]
                 or str(plan["target_qty"]) != frozen["target_qty"]
                 or plan["new_sell_cell_ids"] != frozen["new_sell_cell_ids"]
+                or ("new_sell_allocations" in frozen
+                    and {key: str(value) for key, value in plan["allocations"].items()}
+                    != frozen["new_sell_allocations"])
                 or plan["upper_seed_cell_ids"] != frozen["upper_seed_cell_ids"]
                 or plan["carry_cell_ids"] != frozen.get("carry_cell_ids", [])
                 or plan["config"].upper_seed_frontier != frozen["upper_seed_frontier"]

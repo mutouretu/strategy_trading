@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import re
 import uuid
+import heapq
 from dataclasses import replace
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING
 
 from ..domain import DEFAULT_POLL_INTERVAL_SEC, ExchangeVenue, FixedEntryMode, FuturesMarket, GridKind, Mode, OrderSide, OrderStatus, StrategyConfig, StrategyStatus
 from ..ports.exchange import Exchange
@@ -187,10 +188,15 @@ class GridService:
         grid_count: int, exchange: Exchange, *,
         grid_budget_usdt: Decimal | None = None,
         preserve_position: bool = False,
+        allocation_mode: str = "mapped",
         allow_adjusted_position: bool = False,
         require_quiesced: bool = True,
         mark_override: Decimal | None = None,
     ) -> dict:
+        if allocation_mode not in {"mapped", "uniform_sells"}:
+            raise ValueError("unsupported fixed grid allocation mode")
+        if allocation_mode == "uniform_sells" and not preserve_position:
+            raise ValueError("uniform sell allocation requires position preservation")
         current = self.store.get_strategy(strategy_id)
         if current is None:
             raise KeyError(strategy_id)
@@ -252,7 +258,12 @@ class GridService:
         ):
             raise ValueError("a new cell is below the exchange minimum order size")
         upper_seed_cell_ids: list[str] = []
-        if current.fixed_entry_mode == FixedEntryMode.PRICE_TRIGGERED:
+        if allocation_mode == "uniform_sells":
+            if current.fixed_entry_mode != FixedEntryMode.PRICE_TRIGGERED:
+                raise ValueError("uniform sell allocation requires triggered entry")
+            allocations = self._uniform_sell_allocations(cells, mark, old_qty, filters)
+            config = replace(config, upper_seed_frontier=None)
+        elif current.fixed_entry_mode == FixedEntryMode.PRICE_TRIGGERED:
             # Existing inventory is the only source of new sell cells.  A
             # sell-side price above mark does not authorize a new seed buy.
             mapped: dict[str, str] = {}
@@ -284,7 +295,8 @@ class GridService:
                 cell.cell_id: round_down(cell.budget_usdt / cell.buy_price, filters.step_size)
                 for cell in cells if cell.sell_price > mark
             }
-        if current.fixed_entry_mode == FixedEntryMode.PRICE_TRIGGERED and allocations:
+        if (allocation_mode == "mapped"
+                and current.fixed_entry_mode == FixedEntryMode.PRICE_TRIGGERED and allocations):
             # A range change can leave a position difference smaller than the
             # exchange's minimum market order. Keep that dust in the migrated
             # sell cells instead of submitting an order that must be rejected.
@@ -309,7 +321,7 @@ class GridService:
                 if remaining != 0:
                     raise ValueError("sub-minimum position difference cannot be allocated to new cells")
         carry_cell_ids: list[str] = []
-        if preserve_position:
+        if preserve_position and allocation_mode == "mapped":
             if current.fixed_entry_mode != FixedEntryMode.PRICE_TRIGGERED:
                 raise ValueError("position-preserving reconfiguration requires triggered entry")
             surplus = old_qty - sum(allocations.values(), Decimal("0"))
@@ -379,10 +391,57 @@ class GridService:
             "new_sell_cell_ids": list(allocations),
             "upper_seed_cell_ids": upper_seed_cell_ids,
             "preserve_position": preserve_position,
+            "allocation_mode": allocation_mode,
             "carry_cell_ids": carry_cell_ids,
             "unallocated_downside_usdt": unallocated_downside_usdt,
             "immediate_buy_usdt": immediate_buy_usdt,
         }
+
+    @staticmethod
+    def _uniform_sell_allocations(cells, mark, quantity, filters) -> dict[str, Decimal]:
+        """Spread existing inventory over every sell level above mark, without trades."""
+        if quantity == 0:
+            return {}
+        step = filters.step_size
+        if step <= 0 or quantity != round_down(quantity, step):
+            raise ValueError("existing position violates exchange quantity step")
+        candidates = [cell for cell in cells if cell.sell_price > mark]
+        if not candidates:
+            raise ValueError("no sell levels remain above current price")
+        units_left = int(quantity / step)
+        allocations: dict[str, Decimal] = {}
+        available: list[tuple[Decimal, int, object, int, int]] = []
+        for cell in candidates:
+            minimum = max(
+                int((filters.min_qty / step).to_integral_value(rounding=ROUND_CEILING)),
+                int((filters.min_notional / (cell.buy_price * step)).to_integral_value(
+                    rounding=ROUND_CEILING,
+                )),
+                1,
+            )
+            capacity = int(round_down(cell.budget_usdt / cell.buy_price, step) / step)
+            if minimum > capacity:
+                raise ValueError("a sell level cannot meet the exchange minimum")
+            units_left -= minimum
+            allocations[cell.cell_id] = minimum * step
+            if minimum < capacity:
+                heapq.heappush(
+                    available, (minimum * step * cell.buy_price, cell.index, cell, minimum, capacity),
+                )
+        if units_left < 0:
+            raise ValueError("existing position cannot fund every above-market sell level")
+        while units_left:
+            if not available:
+                raise ValueError("existing position exceeds the new sell-level capacity")
+            _, _, cell, units, capacity = heapq.heappop(available)
+            units += 1
+            allocations[cell.cell_id] = units * step
+            units_left -= 1
+            if units < capacity:
+                heapq.heappush(
+                    available, (units * step * cell.buy_price, cell.index, cell, units, capacity),
+                )
+        return allocations
 
     def apply_fixed_reconfiguration(
         self, plan: dict, exchange: Exchange, *, adjustment_order_id: int | None = None,
@@ -395,10 +454,12 @@ class GridService:
             config.grid_count, exchange,
             grid_budget_usdt=config.grid_budget_usdt,
             preserve_position=plan.get("preserve_position", False),
+            allocation_mode=plan.get("allocation_mode", "mapped"),
             allow_adjusted_position=True, mark_override=plan["mark"],
         )
         if (fresh["old_qty"] != plan["old_qty"]
                 or fresh["target_qty"] != plan["target_qty"]
+                or fresh["allocations"] != plan["allocations"]
                 or fresh["new_sell_cell_ids"] != plan["new_sell_cell_ids"]
                 or fresh["upper_seed_cell_ids"] != plan["upper_seed_cell_ids"]
                 or fresh["carry_cell_ids"] != plan.get("carry_cell_ids", [])

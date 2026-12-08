@@ -326,3 +326,59 @@ def test_triggered_workflow_carries_surplus_to_upper_cells_without_market_order(
         assert strategy_performance(
             store, store.get_strategy(config.strategy_id), coverage_complete=True,
         )["accounting_complete"]
+
+
+def test_uniform_sell_workflow_rebooks_position_and_preserves_history() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteStore(Path(directory) / "uniform-workflow.sqlite3", venue=ExchangeVenue.BINANCE)
+        supervisor = Supervisor(store)
+        service = GridService(store, supervisor)
+        config = service.create_fixed(
+            "SOL-USDT-SWAP", Decimal("10"), Decimal("20"), 8,
+            Decimal("200"), Decimal("0.01"), venue=ExchangeVenue.BINANCE,
+            fixed_entry_mode=FixedEntryMode.PRICE_TRIGGERED, upper_seed_count=3,
+        )
+        store.mark_started(config.strategy_id)
+        started_at = store.get_first_started_at(config.strategy_id)
+        store.activate_triggered_fixed_grid(config.strategy_id)
+        for number, cell in enumerate(store.list_cells(config.strategy_id)[-5:], start=1):
+            cell.open_qty = Decimal("1")
+            cell.stage = CellStage.PENDING_EXIT
+            store.save_cell(cell)
+            store.append_event(config.strategy_id, "ENTRY_PLACED", {"order_id": 100 + number}, cell.cell_id)
+            store.save_strategy_trades(config.strategy_id, [
+                fill(number, 100 + number, "BUY", Decimal("1"), cell.buy_price, "0.001")
+            ])
+        store.set_status(config.strategy_id, StrategyStatus.STOPPED)
+        exchange = Exchange(Decimal("5"))
+        exchange.mark = Decimal("12")
+        exchange.get_available_balance = lambda _asset: Decimal("10000")
+        workflow = FixedReconfigurationWorkflow(store, service, exchange)
+        preview = workflow.preview(
+            config.strategy_id, Decimal("10"), Decimal("20"), 8,
+            Decimal("200"), preserve_position=True, allocation_mode="uniform_sells",
+        )
+        assert preview["target_qty"] == "5.00"
+        assert preview["upper_seed_cell_count"] == 0
+        action = workflow.request(
+            "uniform-workflow-1", config.strategy_id,
+            Decimal("10"), Decimal("20"), 8, Decimal("200"), True,
+            "uniform_sells",
+        )
+        result = workflow.execute(action["id"])
+        assert result["status"] == "applied"
+        assert result["strategy_status"] == "starting"
+        assert exchange.market_calls == 0
+        assert exchange.qty == Decimal("5")
+        assert store.get_first_started_at(config.strategy_id) == started_at
+        assert store.get_strategy(config.strategy_id).grid_generation == 1
+        cells = store.list_cells(config.strategy_id)
+        assert sum((cell.open_qty for cell in cells), Decimal("0")) == Decimal("5")
+        assert all(cell.open_qty > 0 for cell in cells if cell.sell_price > exchange.mark)
+        assert store.upper_seed_active_count(config.strategy_id) == 0
+        performance = strategy_performance(
+            store, store.get_strategy(config.strategy_id), coverage_complete=True,
+        )
+        assert performance["accounting_complete"]
+        assert workflow.execute(action["id"])["status"] == "applied"
+        assert exchange.market_calls == 0
