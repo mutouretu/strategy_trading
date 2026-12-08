@@ -128,6 +128,8 @@ def build_fixed_cells(config: StrategyConfig, tick_size: Decimal) -> list[GridCe
     if tick_size <= 0 or round_down(lower, tick_size) != lower or round_down(upper, tick_size) != upper:
         raise ValueError("fixed grid boundaries must align with the symbol price tick")
     growth = Decimal("1") + fixed_grid_ratio(lower, upper, config.grid_count)
+    if lower * (growth - Decimal("1")) < tick_size:
+        raise ValueError("grid interval is narrower than the exchange price tick")
     with localcontext() as context:
         context.prec = 40
         boundaries = [lower]

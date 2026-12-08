@@ -765,10 +765,12 @@ class SQLiteStore:
         upper_price: Decimal, grid_count: int, grid_budget_usdt: Decimal,
         preserve_position: bool = False,
     ) -> dict:
-        if not action_id or len(action_id) > 80 or not 1 <= grid_count <= 500:
+        if not action_id or len(action_id) > 80 or grid_count < 1:
             raise ValueError("invalid reconfiguration request")
-        from ..domain.grid import fixed_cell_budgets, fixed_grid_ratio
-        fixed_cell_budgets(grid_budget_usdt, grid_count)
+        from ..domain.grid import fixed_grid_ratio
+        if (grid_budget_usdt <= 0
+                or grid_budget_usdt != grid_budget_usdt.quantize(Decimal("0.00000001"))):
+            raise ValueError("grid budget must be positive with at most 8 decimals")
         fixed_grid_ratio(lower_price, upper_price, grid_count)
         now = utc_now()
         with self.connection() as conn:

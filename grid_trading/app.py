@@ -420,12 +420,6 @@ def render_fixed_grid_create() -> None:
                 upper_price = Decimal(str(upper))
                 target_ratio = Decimal(str(ratio_percent)) / Decimal("100")
                 count = fixed_grid_count_for_ratio(lower_price, upper_price, target_ratio)
-                if count > 500:
-                    minimum_percent = fixed_grid_ratio(lower_price, upper_price, 500) * Decimal("100")
-                    raise ValueError(
-                        f"此区间需要 {count} 格，超过当前 500 格上限；"
-                        f"目标间距至少设为 {minimum_percent:.4f}%。"
-                    )
                 payload = {
                     "symbol": symbol.strip().upper(),
                     "lower_price": str(lower_price),
@@ -1345,7 +1339,7 @@ def render_fixed_reconfiguration(grid: dict) -> None:
             cols = st.columns(4)
             lower = cols[0].number_input("下限", min_value=0.01, value=float(grid["lower_price"]), format="%.2f")
             upper = cols[1].number_input("上限", min_value=0.01, value=float(grid["upper_price"]), format="%.2f")
-            count = cols[2].number_input("单元格数", min_value=1, max_value=500, value=grid["grid_count"], step=1)
+            count = cols[2].number_input("单元格数", min_value=1, value=grid["grid_count"], step=1)
             budget = cols[3].number_input("总预算 (U)", min_value=0.01, value=float(grid["grid_budget_usdt"]), format="%.8f")
             preserve_position = st.checkbox("保留现有仓位，将多余数量分配到上方卖格", value=False)
             preview_clicked = st.form_submit_button("预览重配")

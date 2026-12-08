@@ -11,11 +11,75 @@ from fastapi.testclient import TestClient
 from grid_server.application.fixed_engine import FixedGridEngine
 from grid_server.application.grid_performance import strategy_performance
 from grid_server.application.service import GridService
-from grid_server.domain import CellStage, FixedEntryMode, OrderSide, StrategyStatus, SymbolFilters
+from grid_server.domain import CellStage, ExchangeVenue, FixedEntryMode, OrderSide, StrategyStatus, SymbolFilters
+from grid_server.domain.grid import fixed_grid_count_for_ratio, round_down
 from grid_server.infrastructure.sqlite_store import SQLiteStore
 from grid_server.infrastructure.binance import BinanceAPIError
 from grid_server.interfaces.api import create_app
 from tests.fakes import FakeExchange
+
+
+def test_binance_point_three_five_percent_grid_exceeds_old_cap_and_meets_minimum() -> None:
+    count = fixed_grid_count_for_ratio(
+        Decimal("10"), Decimal("80"), Decimal("0.0035"),
+    )
+    assert count == 596
+    config, cells = GridService(None, object()).preview_fixed(
+        "SOXLUSDT", Decimal("10"), Decimal("80"), count,
+        Decimal("10000"), Decimal("0.01"), venue=ExchangeVenue.BINANCE,
+        fixed_entry_mode=FixedEntryMode.PRICE_TRIGGERED,
+    )
+    assert config.grid_count == len(cells) == 596
+    assert all(
+        round_down(cell.budget_usdt / cell.buy_price, Decimal("0.01"))
+        * cell.buy_price >= Decimal("5")
+        for cell in cells
+    )
+
+
+def test_position_preserving_reconfiguration_uses_high_price_gaps() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteStore(Path(directory) / "high-gaps.sqlite3", venue=ExchangeVenue.BINANCE)
+        exchange = FakeExchange(Decimal("80"))
+        exchange.filters = SymbolFilters(
+            tick_size=Decimal("0.01"), step_size=Decimal("0.01"),
+            min_qty=Decimal("0.01"), min_notional=Decimal("5"),
+        )
+        service = GridService(store)
+        config = service.create_fixed(
+            "SOXLUSDT", Decimal("70"), Decimal("90"), 20,
+            Decimal("2000"), Decimal("0.01"), venue=ExchangeVenue.BINANCE,
+            fixed_entry_mode=FixedEntryMode.PRICE_TRIGGERED, upper_seed_count=3,
+        )
+        store.mark_started(config.strategy_id)
+        store.activate_triggered_fixed_grid(config.strategy_id)
+        assert store.arm_upper_seed_cells(config.strategy_id, exchange.mark) == 3
+        held = [store.get_cell(config.strategy_id, cell_id)
+                for cell_id in store.list_active_upper_seed_cell_ids(config.strategy_id)]
+        for cell in held:
+            assert cell is not None
+            cell.open_qty = Decimal("0.75")
+            cell.stage = CellStage.PENDING_EXIT
+            store.save_cell(cell)
+        exchange.positions[(config.symbol, "LONG")] = Decimal("2.25")
+        store.set_status(config.strategy_id, StrategyStatus.STOPPED)
+
+        plan = service.preview_fixed_reconfiguration(
+            config.strategy_id, Decimal("70"), Decimal("88"), 80, exchange,
+            grid_budget_usdt=Decimal("500"), preserve_position=True,
+        )
+        assert plan["delta_qty"] == 0
+        assert plan["target_qty"] == Decimal("2.25")
+        assert plan["carry_cell_ids"]
+        highest_old_buy = max(cell.buy_price for cell in held)
+        highest_mapped_index = next(
+            cell.index for cell in plan["cells"]
+            if cell.buy_price <= highest_old_buy < cell.sell_price
+        )
+        carried = [cell for cell in plan["cells"] if cell.cell_id in plan["carry_cell_ids"]]
+        assert any(cell.index < highest_mapped_index for cell in carried)
+        assert all(cell.buy_price > exchange.mark for cell in carried)
+        assert len(plan["upper_seed_cell_ids"]) <= 3
 
 
 def test_triggered_fixed_grid_starts_without_position_and_pairs_fills() -> None:

@@ -109,6 +109,8 @@ class GridService:
         fixed_entry_mode: FixedEntryMode = FixedEntryMode.SEEDED,
         upper_seed_count: int = 0,
     ) -> tuple[StrategyConfig, list]:
+        if lower_price * fixed_grid_ratio(lower_price, upper_price, grid_count) < tick_size:
+            raise ValueError("grid interval is narrower than the exchange price tick")
         budgets = fixed_cell_budgets(
             grid_budget_usdt, grid_count, whole_usdt=venue == ExchangeVenue.OKX,
         )
@@ -194,17 +196,21 @@ class GridService:
             raise KeyError(strategy_id)
         if current.grid_kind != GridKind.FIXED_EQUAL_USDT or current.grid_budget_usdt is None:
             raise ValueError("reconfiguration requires a fixed equal-USDT grid")
-        if not 1 <= grid_count <= 500:
-            raise ValueError("fixed grid count must be between 1 and 500")
+        if grid_count < 1:
+            raise ValueError("fixed grid count must be positive")
         if not current.has_started:
             raise ValueError("strategy must have started before reconfiguration")
         budget = current.grid_budget_usdt if grid_budget_usdt is None else grid_budget_usdt
+        filters = exchange.get_symbol_filters(current.symbol)
+        if filters.min_notional > 0 and budget / grid_count < filters.min_notional:
+            raise ValueError("per-cell budget is below the exchange minimum notional")
+        if lower_price * fixed_grid_ratio(lower_price, upper_price, grid_count) < filters.tick_size:
+            raise ValueError("grid interval is narrower than the exchange price tick")
         budgets = fixed_cell_budgets(
             budget, grid_count, whole_usdt=current.venue == ExchangeVenue.OKX,
         )
         if require_quiesced and current.status != StrategyStatus.STOPPED:
             raise ValueError("stop the strategy before reconfiguration")
-        filters = exchange.get_symbol_filters(current.symbol)
         mark = exchange.get_mark_price(current.symbol) if mark_override is None else mark_override
         if not lower_price <= mark <= upper_price:
             raise ValueError("current price is outside new grid boundaries")
@@ -239,6 +245,12 @@ class GridService:
             upper_seed_frontier=None,
         )
         cells = build_cells(config, filters.tick_size)
+        if any(
+            (qty := round_down(cell.budget_usdt / cell.buy_price, filters.step_size)) < filters.min_qty
+            or qty * cell.buy_price < filters.min_notional
+            for cell in cells
+        ):
+            raise ValueError("a new cell is below the exchange minimum order size")
         upper_seed_cell_ids: list[str] = []
         if current.fixed_entry_mode == FixedEntryMode.PRICE_TRIGGERED:
             # Existing inventory is the only source of new sell cells.  A
@@ -306,11 +318,18 @@ class GridService:
             highest_held_index = max(
                 (cell.index for cell in cells if cell.cell_id in allocations), default=0,
             )
-            for cell in cells:
+            highest_cells = [
+                cell for cell in cells
+                if cell.index > highest_held_index and cell.buy_price > mark
+            ]
+            high_price_gaps = [
+                cell for cell in reversed(cells)
+                if cell.index <= highest_held_index
+                and cell.buy_price > mark and cell.cell_id not in allocations
+            ]
+            for cell in highest_cells + high_price_gaps:
                 if surplus == 0:
                     break
-                if cell.index <= highest_held_index or cell.buy_price <= mark:
-                    continue
                 capacity = round_down(cell.budget_usdt / cell.buy_price, filters.step_size)
                 if capacity < filters.min_qty or capacity * cell.buy_price < filters.min_notional:
                     continue
@@ -326,7 +345,7 @@ class GridService:
                     carry_cell_ids.append(cell.cell_id)
                 surplus -= qty
             if surplus:
-                raise ValueError("upper cells cannot hold the entire existing position")
+                raise ValueError("higher unoccupied cells cannot hold the entire existing position")
         if any(qty < filters.min_qty or qty * cell.buy_price < filters.min_notional
                for cell in cells if (qty := allocations.get(cell.cell_id)) is not None):
             raise ValueError("a new sell-side cell is below the exchange minimum")
@@ -458,8 +477,8 @@ class GridService:
                 or current.status != StrategyStatus.STOPPED
                 or not current.has_started or current.archived):
             raise ValueError("flat triggered reset requires a stopped seeded fixed grid on the selected venue")
-        if not 1 <= grid_count <= 500:
-            raise ValueError("fixed grid count must be between 1 and 500")
+        if grid_count < 1:
+            raise ValueError("fixed grid count must be positive")
         if any(
             item["status"] in {"requested", "planned", "submitted", "manual_review"}
             for item in self.store.list_fixed_reconfigurations(strategy_id)
@@ -489,6 +508,10 @@ class GridService:
         if balance < grid_budget_usdt:
             raise ValueError("available USDT is below the new grid budget")
         filters = exchange.get_symbol_filters(current.symbol)
+        if filters.min_notional > 0 and grid_budget_usdt / grid_count < filters.min_notional:
+            raise ValueError("per-cell budget is below the exchange minimum notional")
+        if lower_price * fixed_grid_ratio(lower_price, upper_price, grid_count) < filters.tick_size:
+            raise ValueError("grid interval is narrower than the exchange price tick")
         budgets = fixed_cell_budgets(
             grid_budget_usdt, grid_count,
             whole_usdt=current.venue == ExchangeVenue.OKX,

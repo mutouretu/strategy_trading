@@ -38,7 +38,7 @@ from ..domain import (
     StrategyConfig,
     StrategyStatus,
 )
-from ..domain.grid import round_down
+from ..domain.grid import fixed_grid_ratio, round_down
 from ..application.service import GridService
 from ..application.fixed_reconfiguration import FixedReconfigurationWorkflow
 from ..application.grid_activity import completed_cycle_activity, four_hour_break_even_activity
@@ -73,7 +73,7 @@ class FixedGridInput(BaseModel):
     symbol: str = Field(min_length=1)
     lower_price: Decimal = Field(gt=0)
     upper_price: Decimal = Field(gt=0)
-    grid_count: int = Field(ge=1, le=500)
+    grid_count: int = Field(ge=1)
     grid_budget_usdt: Decimal = Field(gt=0)
     fixed_entry_mode: FixedEntryMode = FixedEntryMode.SEEDED
     upper_seed_count: int = Field(default=0, ge=0, le=5)
@@ -95,7 +95,7 @@ class TopupPreviewInput(BaseModel):
 class FixedReconfigurationInput(BaseModel):
     lower_price: Decimal = Field(gt=0)
     upper_price: Decimal = Field(gt=0)
-    grid_count: int = Field(ge=1, le=500)
+    grid_count: int = Field(ge=1)
     grid_budget_usdt: Decimal = Field(gt=0)
     preserve_position: bool = False
 
@@ -589,6 +589,10 @@ def create_app(
             )
             symbol = data.symbol.strip().upper()
             filters = exchange.get_symbol_filters(symbol)
+            if filters.min_notional > 0 and data.grid_budget_usdt / data.grid_count < filters.min_notional:
+                raise ValueError("per-cell budget is below the exchange minimum notional")
+            if data.lower_price * fixed_grid_ratio(data.lower_price, data.upper_price, data.grid_count) < filters.tick_size:
+                raise ValueError("grid interval is narrower than the exchange price tick")
             if filters.contract_type and filters.contract_type not in {"PERPETUAL", "TRADIFI_PERPETUAL"}:
                 raise ValueError("fixed grid requires a perpetual contract")
             config, cells = service.preview_fixed(
@@ -622,6 +626,10 @@ def create_app(
             )
             symbol = data.symbol.strip().upper()
             filters = exchange.get_symbol_filters(symbol)
+            if filters.min_notional > 0 and data.grid_budget_usdt / data.grid_count < filters.min_notional:
+                raise ValueError("per-cell budget is below the exchange minimum notional")
+            if data.lower_price * fixed_grid_ratio(data.lower_price, data.upper_price, data.grid_count) < filters.tick_size:
+                raise ValueError("grid interval is narrower than the exchange price tick")
             if filters.contract_type and filters.contract_type not in {"PERPETUAL", "TRADIFI_PERPETUAL"}:
                 raise ValueError("fixed grid requires a perpetual contract")
             _, preview_cells = service.preview_fixed(
