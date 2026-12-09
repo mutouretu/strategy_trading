@@ -124,6 +124,27 @@ class GridPerformanceTests(unittest.TestCase):
         self.assertEqual(Decimal(summary["manual_flat_trading_fees_usdt"]), Decimal("0.30"))
         self.assertEqual(Decimal(summary["trading_fees_usdt"]), Decimal("0.34"))
 
+    def test_manual_flat_allocation_retires_virtual_inventory_without_grid_profit(self) -> None:
+        self.store.append_event(
+            self.config.strategy_id, "GRID_MANUAL_FLAT_RECOVERY",
+            {"manual_close_order_ids": [556],
+             "allocations_by_order": {"556": {self.cell.cell_id: "3"}}},
+        )
+        self.store.save_strategy_trades(self.config.strategy_id, [
+            self._trade(1, 101, "0", "0.06", side="BUY", qty="3"),
+            self._trade(2, 556, "-2", "0.30", side="SELL", qty="3"),
+        ])
+        summary = strategy_performance(
+            self.store, self.config, coverage_complete=True,
+            now=self.started + timedelta(days=1),
+        )
+        self.assertTrue(summary["accounting_complete"])
+        self.assertEqual(Decimal(summary["net_grid_profit_usdt"]), Decimal("0"))
+        self.assertEqual(Decimal(summary["open_buy_qty_by_cell"][self.cell.cell_id]), Decimal("0"))
+        self.assertEqual(Decimal(summary["manual_flat_realized_pnl_usdt"]), Decimal("-2"))
+        self.assertEqual(Decimal(summary["manual_flat_trading_fees_usdt"]), Decimal("0.30"))
+        self.assertEqual(Decimal(summary["retirement_realized_pnl_usdt"]), Decimal("0"))
+
     def test_initial_entry_price_comes_from_seed_fill_event(self) -> None:
         self.store.append_event(
             self.config.strategy_id,

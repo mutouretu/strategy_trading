@@ -186,6 +186,12 @@ def strategy_performance(
         event for event in strategy_events
         if event["event_type"] == "GRID_CELLS_RETIRED"
     ]
+    manual_flat_allocation_events = [
+        {"payload": {"order_id": int(order_id), "allocations": allocations}}
+        for event in strategy_events
+        if event["event_type"] == "GRID_MANUAL_FLAT_RECOVERY"
+        for order_id, allocations in event["payload"].get("allocations_by_order", {}).items()
+    ]
     retirement_order_ids = {
         int(event["payload"]["order_id"]) for event in retirement_events
     }
@@ -318,7 +324,7 @@ def strategy_performance(
             int(trade["order_id"]),
         ))
 
-    for event in retirement_events:
+    for event in retirement_events + manual_flat_allocation_events:
         payload = event["payload"]
         order_id = int(payload["order_id"])
         fills = [trade for trade in trades if trade["order_id"] == order_id]
