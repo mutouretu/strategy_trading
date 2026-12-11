@@ -193,9 +193,13 @@ class GridService:
         require_quiesced: bool = True,
         mark_override: Decimal | None = None,
     ) -> dict:
-        if allocation_mode not in {"mapped", "uniform_sells", "uniform_held_range"}:
+        if allocation_mode not in {
+            "mapped", "uniform_sells", "uniform_held_range", "full_sells_from_mark"
+        }:
             raise ValueError("unsupported fixed grid allocation mode")
-        if allocation_mode in {"uniform_sells", "uniform_held_range"} and not preserve_position:
+        if allocation_mode in {
+            "uniform_sells", "uniform_held_range", "full_sells_from_mark"
+        } and not preserve_position:
             raise ValueError("uniform sell allocation requires position preservation")
         current = self.store.get_strategy(strategy_id)
         if current is None:
@@ -263,6 +267,39 @@ class GridService:
                 raise ValueError("uniform sell allocation requires triggered entry")
             allocations = self._uniform_sell_allocations(cells, mark, old_qty, filters)
             config = replace(config, upper_seed_frontier=None)
+        elif allocation_mode == "full_sells_from_mark":
+            if current.fixed_entry_mode != FixedEntryMode.PRICE_TRIGGERED or old_qty <= 0:
+                raise ValueError("full sell allocation requires an existing triggered position")
+            allocations = {}
+            remaining = old_qty
+            for cell in cells:
+                if cell.sell_price <= mark:
+                    continue
+                standard_qty = round_down(cell.budget_usdt / cell.buy_price, filters.step_size)
+                allocations[cell.cell_id] = standard_qty
+                remaining -= standard_qty
+                if remaining <= 0:
+                    break
+            if remaining > 0:
+                raise ValueError("existing position exceeds all above-market sell levels")
+            completion_qty = -remaining
+            if (completion_qty > 0 and
+                    (completion_qty < filters.min_qty
+                     or completion_qty * mark < filters.min_notional)):
+                raise ValueError("last sell cell shortfall is below exchange minimum buy size")
+            active_old_seed_ids = self.store.list_active_upper_seed_cell_ids(strategy_id)
+            if len(active_old_seed_ids) > current.upper_seed_count:
+                raise ValueError("upper seed slots exceed the configured limit")
+            allocated = [cell for cell in cells if cell.cell_id in allocations]
+            if len(active_old_seed_ids) > len(allocated):
+                raise ValueError("not enough full sell cells to preserve upper seed slots")
+            upper_seed_cell_ids = [
+                cell.cell_id for cell in allocated[-len(active_old_seed_ids):]
+            ] if active_old_seed_ids else []
+            config = replace(config, upper_seed_frontier=max(
+                (cell.index for cell in allocated
+                 if cell.cell_id in upper_seed_cell_ids), default=None,
+            ))
         elif allocation_mode == "uniform_held_range":
             if current.fixed_entry_mode != FixedEntryMode.PRICE_TRIGGERED:
                 raise ValueError("held-range allocation requires triggered entry")

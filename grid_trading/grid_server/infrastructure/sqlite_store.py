@@ -772,8 +772,12 @@ class SQLiteStore:
         allocation_mode: str = "mapped",
     ) -> dict:
         if (not action_id or len(action_id) > 80 or grid_count < 1
-                or allocation_mode not in {"mapped", "uniform_sells", "uniform_held_range"}
-                or (allocation_mode in {"uniform_sells", "uniform_held_range"}
+                or allocation_mode not in {
+                    "mapped", "uniform_sells", "uniform_held_range", "full_sells_from_mark"
+                }
+                or (allocation_mode in {
+                    "uniform_sells", "uniform_held_range", "full_sells_from_mark"
+                }
                     and not preserve_position)):
             raise ValueError("invalid reconfiguration request")
         from ..domain.grid import fixed_grid_ratio

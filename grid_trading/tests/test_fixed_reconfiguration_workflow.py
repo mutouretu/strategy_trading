@@ -15,6 +15,7 @@ from grid_server.domain import (
     StrategyStatus, SymbolFilters,
 )
 from grid_server.infrastructure.sqlite_store import SQLiteStore
+from grid_server.domain.grid import round_down
 
 
 def fill(number: int, order_id: int, side: str, qty: Decimal, price: Decimal, fee: str) -> dict:
@@ -450,3 +451,71 @@ def test_held_range_reconfiguration_preserves_inventory_and_seed_slots() -> None
         assert strategy_performance(
             store, store.get_strategy(config.strategy_id), coverage_complete=True,
         )["accounting_complete"]
+
+
+def test_full_sells_from_mark_buys_only_last_cell_shortfall() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteStore(Path(directory) / "full-sells.sqlite3", venue=ExchangeVenue.OKX)
+        supervisor = Supervisor(store)
+        service = GridService(store, supervisor)
+        config = service.create_fixed(
+            "SOL-USDT-SWAP", Decimal("10"), Decimal("20"), 8,
+            Decimal("200"), Decimal("0.01"), venue=ExchangeVenue.OKX,
+            fixed_entry_mode=FixedEntryMode.PRICE_TRIGGERED, upper_seed_count=3,
+        )
+        store.mark_started(config.strategy_id)
+        started_at = store.get_first_started_at(config.strategy_id)
+        store.activate_triggered_fixed_grid(config.strategy_id)
+        assert store.arm_upper_seed_cells(config.strategy_id, Decimal("12")) == 3
+        for number, cell_id in enumerate(
+            store.list_active_upper_seed_cell_ids(config.strategy_id), start=1,
+        ):
+            cell = store.get_cell(config.strategy_id, cell_id)
+            assert cell is not None
+            cell.open_qty = Decimal("1")
+            cell.stage = CellStage.PENDING_EXIT
+            store.save_cell(cell)
+            store.append_event(
+                config.strategy_id, "ENTRY_PLACED", {"order_id": 100 + number}, cell_id,
+            )
+            store.save_strategy_trades(config.strategy_id, [
+                fill(number, 100 + number, "BUY", Decimal("1"), cell.buy_price, "0.001")
+            ])
+        exchange = Exchange(Decimal("3"))
+        exchange.mark = Decimal("12")
+        exchange.get_available_balance = lambda _asset: Decimal("10000")
+        workflow = FixedReconfigurationWorkflow(store, service, exchange)
+        preview = workflow.preview(
+            config.strategy_id, Decimal("10"), Decimal("20"), 12,
+            Decimal("200"), preserve_position=True,
+            allocation_mode="full_sells_from_mark",
+        )
+        shortfall = Decimal(preview["delta_qty"])
+        assert Decimal("0") < shortfall < Decimal("2")
+        assert preview["upper_seed_cell_count"] == 3
+        action = workflow.request(
+            "full-sells-workflow-1", config.strategy_id,
+            Decimal("10"), Decimal("20"), 12, Decimal("200"), True,
+            "full_sells_from_mark",
+        )
+        result = workflow.execute(action["id"])
+        assert result["status"] == "applied"
+        assert result["strategy_status"] == "starting"
+        assert exchange.market_calls == 1
+        assert exchange.qty == Decimal("3") + shortfall
+        assert store.get_first_started_at(config.strategy_id) == started_at
+        assert store.upper_seed_active_count(config.strategy_id) == 3
+        cells = store.list_cells(config.strategy_id)
+        held = [cell for cell in cells if cell.open_qty > 0]
+        assert len(held) == preview["sell_cell_count"]
+        assert [cell.index for cell in held] == list(range(held[0].index, held[-1].index + 1))
+        assert all(cell.sell_price > exchange.mark for cell in held)
+        assert all(
+            cell.open_qty == round_down(cell.budget_usdt / cell.buy_price, Decimal("0.01"))
+            for cell in held
+        )
+        assert strategy_performance(
+            store, store.get_strategy(config.strategy_id), coverage_complete=True,
+        )["accounting_complete"]
+        assert workflow.execute(action["id"])["status"] == "applied"
+        assert exchange.market_calls == 1

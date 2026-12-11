@@ -1343,12 +1343,14 @@ def render_fixed_reconfiguration(grid: dict) -> None:
             budget = cols[3].number_input("总预算 (U)", min_value=0.01, value=float(grid["grid_budget_usdt"]), format="%.8f")
             allocation_choice = st.selectbox(
                 "现有仓位处理",
-                ("adjust", "mapped", "uniform_sells", "uniform_held_range"),
+                ("adjust", "mapped", "uniform_sells", "uniform_held_range",
+                 "full_sells_from_mark"),
                 format_func={
                     "adjust": "按新格预算调整仓位",
                     "mapped": "保留仓位，按旧格映射并分配余量",
                     "uniform_sells": "保留仓位，均分到现价以上全部卖格",
                     "uniform_held_range": "保留仓位，均分到当前持仓价格区间",
+                    "full_sells_from_mark": "从现价向上填满卖格，仅补买末格差额",
                 }.get,
             )
             preserve_position = allocation_choice != "adjust"
@@ -1382,7 +1384,12 @@ def render_fixed_reconfiguration(grid: dict) -> None:
             f"当前仓位 {details['actual_qty']} → 目标 {details['target_qty']} "
             f"{base_asset(grid['symbol'])}（按预览价调仓约 {Decimal(details['delta_notional_usdt']):+.2f} U）"
         )
-        if details.get("allocation_mode") == "uniform_held_range":
+        if details.get("allocation_mode") == "full_sells_from_mark":
+            st.caption(
+                f"从现价上方连续填满 {details['sell_cell_count']} 个卖格；"
+                f"仅补买末格差额 {details['delta_qty']} {base_asset(grid['symbol'])}。"
+            )
+        elif details.get("allocation_mode") == "uniform_held_range":
             st.caption(
                 f"保留仓位并均分到现有持仓卖价格区间："
                 f"{details['allocated_sell_price_min']}–{details['allocated_sell_price_max']} U；"

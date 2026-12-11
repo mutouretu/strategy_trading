@@ -179,7 +179,8 @@ class FixedReconfigurationWorkflow:
             preserve_position=bool(action["preserve_position"]),
             allocation_mode=action["allocation_mode"],
         )
-        if action["preserve_position"] and plan["delta_qty"] != 0:
+        if (action["preserve_position"] and plan["delta_qty"] != 0
+                and action["allocation_mode"] != "full_sells_from_mark"):
             raise ValueError("position-preserving reconfiguration cannot submit an adjustment order")
         coverage = sync_strategy_trades(self.store, self.exchange, current)
         performance = strategy_performance(self.store, current, coverage_complete=coverage)
@@ -237,7 +238,8 @@ class FixedReconfigurationWorkflow:
             action = self._prepare(action)
         plan = self._frozen_plan(action)
         delta = plan["delta_qty"]
-        if action["preserve_position"] and delta != 0:
+        if (action["preserve_position"] and delta != 0
+                and action["allocation_mode"] != "full_sells_from_mark"):
             raise ValueError("position-preserving reconfiguration cannot submit an adjustment order")
         if (action["status"] == "planned"
                 and plan["config"].fixed_entry_mode == FixedEntryMode.PRICE_TRIGGERED):
