@@ -98,7 +98,7 @@ class FixedReconfigurationInput(BaseModel):
     grid_count: int = Field(ge=1)
     grid_budget_usdt: Decimal = Field(gt=0)
     preserve_position: bool = False
-    allocation_mode: Literal["mapped", "uniform_sells"] = "mapped"
+    allocation_mode: Literal["mapped", "uniform_sells", "uniform_held_range"] = "mapped"
 
 
 class FixedReconfigurationRequest(FixedReconfigurationInput):

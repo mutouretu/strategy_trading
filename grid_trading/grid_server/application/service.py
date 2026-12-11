@@ -193,9 +193,9 @@ class GridService:
         require_quiesced: bool = True,
         mark_override: Decimal | None = None,
     ) -> dict:
-        if allocation_mode not in {"mapped", "uniform_sells"}:
+        if allocation_mode not in {"mapped", "uniform_sells", "uniform_held_range"}:
             raise ValueError("unsupported fixed grid allocation mode")
-        if allocation_mode == "uniform_sells" and not preserve_position:
+        if allocation_mode in {"uniform_sells", "uniform_held_range"} and not preserve_position:
             raise ValueError("uniform sell allocation requires position preservation")
         current = self.store.get_strategy(strategy_id)
         if current is None:
@@ -263,6 +263,38 @@ class GridService:
                 raise ValueError("uniform sell allocation requires triggered entry")
             allocations = self._uniform_sell_allocations(cells, mark, old_qty, filters)
             config = replace(config, upper_seed_frontier=None)
+        elif allocation_mode == "uniform_held_range":
+            if current.fixed_entry_mode != FixedEntryMode.PRICE_TRIGGERED:
+                raise ValueError("held-range allocation requires triggered entry")
+            held = [cell for cell in old_cells if cell.open_qty > 0]
+            if not held:
+                raise ValueError("held-range allocation requires an existing position")
+            sell_min = min(cell.sell_price for cell in held)
+            sell_max = max(cell.sell_price for cell in held)
+            allocations = self._uniform_sell_allocations(
+                cells, mark, old_qty, filters,
+                sell_price_min=sell_min, sell_price_max=sell_max,
+            )
+            # Preserve already funded upper seed slots. Clearing these slots
+            # would let the live scheduler buy another three after restart.
+            allocated = [cell for cell in cells if cell.cell_id in allocations]
+            old_by_id = {cell.cell_id: cell for cell in held}
+            used: set[str] = set()
+            for old_id in self.store.list_active_upper_seed_cell_ids(strategy_id):
+                old = old_by_id.get(old_id)
+                if old is None:
+                    continue
+                available = [cell for cell in allocated if cell.cell_id not in used]
+                if not available:
+                    raise ValueError("not enough held-range cells to preserve upper seed slots")
+                new = min(available, key=lambda cell: (
+                    abs(cell.sell_price - old.sell_price), cell.index,
+                ))
+                upper_seed_cell_ids.append(new.cell_id)
+                used.add(new.cell_id)
+            config = replace(config, upper_seed_frontier=max(
+                (cell.index for cell in allocated if cell.cell_id in used), default=None,
+            ))
         elif current.fixed_entry_mode == FixedEntryMode.PRICE_TRIGGERED:
             # Existing inventory is the only source of new sell cells.  A
             # sell-side price above mark does not authorize a new seed buy.
@@ -398,16 +430,25 @@ class GridService:
         }
 
     @staticmethod
-    def _uniform_sell_allocations(cells, mark, quantity, filters) -> dict[str, Decimal]:
-        """Spread existing inventory over every sell level above mark, without trades."""
+    def _uniform_sell_allocations(
+        cells, mark, quantity, filters, *,
+        sell_price_min: Decimal | None = None,
+        sell_price_max: Decimal | None = None,
+    ) -> dict[str, Decimal]:
+        """Spread existing inventory over eligible sell levels, without trades."""
         if quantity == 0:
             return {}
         step = filters.step_size
         if step <= 0 or quantity != round_down(quantity, step):
             raise ValueError("existing position violates exchange quantity step")
-        candidates = [cell for cell in cells if cell.sell_price > mark]
+        candidates = [
+            cell for cell in cells
+            if cell.sell_price > mark
+            and (sell_price_min is None or cell.sell_price >= sell_price_min)
+            and (sell_price_max is None or cell.sell_price <= sell_price_max)
+        ]
         if not candidates:
-            raise ValueError("no sell levels remain above current price")
+            raise ValueError("no eligible sell levels remain above current price")
         units_left = int(quantity / step)
         allocations: dict[str, Decimal] = {}
         available: list[tuple[Decimal, int, object, int, int]] = []
@@ -432,7 +473,7 @@ class GridService:
             raise ValueError("existing position cannot fund every above-market sell level")
         while units_left:
             if not available:
-                raise ValueError("existing position exceeds the new sell-level capacity")
+                raise ValueError("existing position exceeds the eligible sell-level capacity")
             _, _, cell, units, capacity = heapq.heappop(available)
             units += 1
             allocations[cell.cell_id] = units * step

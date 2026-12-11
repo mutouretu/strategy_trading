@@ -69,6 +69,14 @@ class FixedReconfigurationWorkflow:
             "delta_notional_usdt": str(plan["delta_qty"] * plan["mark"]),
             "sell_cell_count": len(plan["allocations"]),
             "buy_cell_count": len(plan["cells"]) - len(plan["allocations"]),
+            "allocated_sell_price_min": str(min(
+                (cell.sell_price for cell in plan["cells"]
+                 if cell.cell_id in plan["allocations"]), default=Decimal("0"),
+            )),
+            "allocated_sell_price_max": str(max(
+                (cell.sell_price for cell in plan["cells"]
+                 if cell.cell_id in plan["allocations"]), default=Decimal("0"),
+            )),
             "unallocated_downside_usdt": str(plan["unallocated_downside_usdt"]),
             "immediate_buy_usdt": str(plan["immediate_buy_usdt"]),
             "upper_seed_cell_count": len(plan["upper_seed_cell_ids"]),
