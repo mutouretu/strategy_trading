@@ -1506,15 +1506,21 @@ def render_fixed_reinvestment(grid: dict, cells: list[dict]) -> dict[str, int] |
 
 
 def render_trade_activity(strategy_id: str) -> None:
-    st.markdown("#### 每 4 小时交易与预估平衡价")
+    st.markdown("#### 交易与预估平衡价")
+    period_labels = {1: "1 小时", 2: "2 小时", 4: "4 小时", 8: "8 小时", 12: "12 小时", 24: "1 天"}
+    period_hours = st.selectbox(
+        "统计周期", list(period_labels), index=2,
+        format_func=period_labels.get, key=f"trade_activity_period_{strategy_id}",
+    )
+    period_label = period_labels[period_hours]
     try:
-        activity = backend().break_even_activity(strategy_id)
+        activity = backend().break_even_activity(strategy_id, period_hours)
     except GridApiError as exc:
         st.caption(f"成交统计暂不可用：{exc}")
         return
     periods = activity["periods"]
     if not periods:
-        st.caption("尚无已结束的 4 小时统计周期。")
+        st.caption(f"尚无已结束的 {period_label}统计周期。")
         return
     chart = pd.DataFrame({
         "北京时间": pd.to_datetime(
@@ -1533,7 +1539,7 @@ def render_trade_activity(strategy_id: str) -> None:
     })
     bars = alt.Chart(chart).mark_bar(color="#5B8DEF", opacity=0.65).encode(
         x=alt.X("北京时间:T", title="北京时间"),
-        y=alt.Y("成交次数:Q", title="4 小时完成买卖轮数"),
+        y=alt.Y("成交次数:Q", title=f"每 {period_label}完成买卖轮数"),
         tooltip=["周期开始（北京时间）:N", "成交次数:Q"],
     )
     line = alt.Chart(chart.dropna(subset=["预估平衡价"])).mark_line(
@@ -1545,7 +1551,7 @@ def render_trade_activity(strategy_id: str) -> None:
     )
     st.altair_chart(alt.layer(bars, line).resolve_scale(y="independent").properties(height=250), width="stretch")
     st.caption(
-        "蓝柱：每 4 小时完成的买卖轮数；黄线：该周期内有效小时采样的预估平衡价平均值。"
+        f"蓝柱：每 {period_label}完成的买卖轮数；黄线：该周期内有效小时采样的预估平衡价平均值。"
         "仅显示最近 50 个已结束周期；历史采样从本功能启用后开始。"
     )
 

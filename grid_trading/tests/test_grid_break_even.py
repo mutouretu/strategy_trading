@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
-from grid_server.application.grid_activity import four_hour_break_even_activity
+from grid_server.application.grid_activity import break_even_activity, four_hour_break_even_activity
 from grid_server.application.grid_break_even import current_break_even_projection, project_break_even
 from grid_server.application.service import GridService
 from grid_server.domain import CellStage, GridCell, Mode, SymbolFilters
@@ -165,6 +165,17 @@ class FourHourBreakEvenActivityTests(unittest.TestCase):
             self.assertEqual(result["periods"][0]["sample_count"], 4)
             self.assertEqual(result["periods"][1]["estimated_price"], "100")
             self.assertEqual(result["periods"][1]["sample_count"], 1)
+
+            two_hour = break_even_activity(
+                store, strategy_id, period_hours=2,
+                now=datetime(2026, 11, 24, 12, tzinfo=timezone.utc),
+            )
+            self.assertEqual(two_hour["period_hours"], 2)
+            self.assertEqual(two_hour["periods"][0]["estimated_price"], "91")
+            self.assertEqual(two_hour["periods"][0]["sample_count"], 2)
+            self.assertEqual(two_hour["periods"][0]["completed_cycles"], 1)
+            self.assertEqual(two_hour["periods"][1]["estimated_price"], "95")
+            self.assertEqual(two_hour["periods"][1]["sample_count"], 2)
 
     def test_scheduler_samples_once_per_hour_without_trading(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

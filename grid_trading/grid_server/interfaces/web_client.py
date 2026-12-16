@@ -115,14 +115,18 @@ class GridApiClient:
     def performance(self, strategy_id: str) -> dict:
         return self._request("GET", f"/strategies/{strategy_id}/performance")
 
-    def trade_activity(self, strategy_id: str) -> dict:
-        return self._request("GET", f"/strategies/{strategy_id}/trade-activity")
+    def trade_activity(self, strategy_id: str, period_hours: int = 4) -> dict:
+        return self._request(
+            "GET", f"/strategies/{strategy_id}/trade-activity?period_hours={period_hours}",
+        )
 
     def projected_break_even(self, strategy_id: str) -> dict:
         return self._request("GET", f"/strategies/{strategy_id}/projected-break-even")
 
-    def break_even_activity(self, strategy_id: str) -> dict:
-        return self._request("GET", f"/strategies/{strategy_id}/break-even-activity")
+    def break_even_activity(self, strategy_id: str, period_hours: int = 4) -> dict:
+        return self._request(
+            "GET", f"/strategies/{strategy_id}/break-even-activity?period_hours={period_hours}",
+        )
 
     def position(self, strategy_id: str) -> dict:
         return self._request("GET", f"/strategies/{strategy_id}/position")

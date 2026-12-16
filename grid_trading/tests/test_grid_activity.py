@@ -91,6 +91,21 @@ class GridActivityTests(unittest.TestCase):
         result = completed_cycle_activity(self.store, self.other_id)
         self.assertEqual(result["periods"], [])
 
+    def test_daily_periods_follow_beijing_midnight(self) -> None:
+        self.record("CYCLE_CLOSED", "2026-11-23T15:59:59+00:00")
+        self.record("CYCLE_CLOSED", "2026-11-23T16:00:00+00:00")
+
+        result = completed_cycle_activity(
+            self.store, self.strategy_id, period_hours=24,
+            now=datetime(2026, 11, 24, 17, tzinfo=timezone.utc),
+        )
+
+        self.assertEqual(result["period_hours"], 24)
+        self.assertEqual(result["periods"][-2:], [
+            {"started_at": "2026-11-23T00:00+08:00", "completed_cycles": 1},
+            {"started_at": "2026-11-24T00:00+08:00", "completed_cycles": 1},
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

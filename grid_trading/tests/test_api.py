@@ -100,6 +100,16 @@ class APITests(unittest.TestCase):
         self.assertEqual(response.json()["strategy_id"], strategy_id)
         self.assertEqual(response.json()["period_hours"], 4)
         self.assertLessEqual(len(response.json()["periods"]), 50)
+        daily = self.client.get(
+            f"/strategies/{strategy_id}/trade-activity?period_hours=24",
+        )
+        self.assertEqual(daily.status_code, 200)
+        self.assertEqual(daily.json()["period_hours"], 24)
+        self.assertEqual(
+            self.client.get(
+                f"/strategies/{strategy_id}/trade-activity?period_hours=3",
+            ).status_code, 422,
+        )
         self.assertEqual(
             self.client.get("/strategies/missing/trade-activity").status_code, 404,
         )
@@ -150,6 +160,11 @@ class APITests(unittest.TestCase):
         activity = self.client.get(f"/strategies/{strategy_id}/break-even-activity")
         self.assertEqual(activity.status_code, 200, activity.text)
         self.assertEqual(activity.json()["period_hours"], 4)
+        daily = self.client.get(
+            f"/strategies/{strategy_id}/break-even-activity?period_hours=24",
+        )
+        self.assertEqual(daily.status_code, 200)
+        self.assertEqual(daily.json()["period_hours"], 24)
 
     def test_cells_include_recorded_entry_and_remaining_exit_quantities(self):
         strategy_id = self.client.post("/strategies", json=self.payload).json()["strategy_id"]

@@ -41,7 +41,9 @@ from ..domain import (
 from ..domain.grid import fixed_grid_ratio, round_down
 from ..application.service import GridService
 from ..application.fixed_reconfiguration import FixedReconfigurationWorkflow
-from ..application.grid_activity import completed_cycle_activity, four_hour_break_even_activity
+from ..application.grid_activity import (
+    SUPPORTED_PERIOD_HOURS, break_even_activity, completed_cycle_activity,
+)
 from ..application.grid_break_even import current_break_even_projection
 from ..application.grid_performance import strategy_performance, sync_strategy_trades
 from ..application.live_entry_policy import is_live_exchange, require_live_triggered_entry
@@ -487,10 +489,12 @@ def create_app(
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.get("/strategies/{strategy_id}/trade-activity")
-    def trade_activity(strategy_id: str) -> dict:
+    def trade_activity(strategy_id: str, period_hours: int = 4) -> dict:
         if store.get_strategy(strategy_id) is None:
             raise HTTPException(status_code=404, detail="strategy not found")
-        return completed_cycle_activity(store, strategy_id)
+        if period_hours not in SUPPORTED_PERIOD_HOURS:
+            raise HTTPException(status_code=422, detail="unsupported activity period")
+        return completed_cycle_activity(store, strategy_id, period_hours=period_hours)
 
     @app.get("/strategies/{strategy_id}/projected-break-even")
     def projected_break_even(strategy_id: str) -> dict:
@@ -515,10 +519,14 @@ def create_app(
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.get("/strategies/{strategy_id}/break-even-activity")
-    def break_even_activity(strategy_id: str) -> dict:
+    def break_even_activity_endpoint(
+        strategy_id: str, period_hours: int = 4,
+    ) -> dict:
         if store.get_strategy(strategy_id) is None:
             raise HTTPException(status_code=404, detail="strategy not found")
-        return four_hour_break_even_activity(store, strategy_id)
+        if period_hours not in SUPPORTED_PERIOD_HOURS:
+            raise HTTPException(status_code=422, detail="unsupported activity period")
+        return break_even_activity(store, strategy_id, period_hours=period_hours)
 
     @app.get("/strategies/{strategy_id}/position")
     def strategy_position(strategy_id: str) -> dict:
