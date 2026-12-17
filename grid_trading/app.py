@@ -1424,7 +1424,10 @@ def render_upper_seed(grid: dict) -> None:
     current = int(grid.get("upper_seed_count", 0))
     active = int(grid.get("upper_seed_active_count", 0))
     with st.expander(f"上方预买卖格 · {active}/{current} 格", expanded=False):
-        st.caption("实盘启动或重新启用时只记录价格前沿，不立即预买；价格向上进入新区域后才补至设定格数。回落不扩展预买范围，已有仓位保留。")
+        st.caption(
+            "首次启用时等价格上穿新区域才预买；已激活后提高格数，下一轮补足。"
+            "活动名额包含在途买单；回落不移动价格前沿，调低格数不自动平仓。"
+        )
         choices = [0, 3, 4, 5]
         selection_key = f"upper_seed_count_{strategy_id}"
         saved_key = f"upper_seed_saved_{strategy_id}"
@@ -1443,7 +1446,8 @@ def render_upper_seed(grid: dict) -> None:
                 st.error(str(exc))
             else:
                 st.session_state["api_flash_success"] = (
-                    f"预买格数已保存为 {selected}；实盘需价格进入新的未激活区后才会补足。"
+                    f"预买格数已保存为 {selected}；已激活策略将在下一轮按新目标补位，"
+                    "首次启用仍需价格上穿。"
                     if selected else "预买格数已关闭；已有预买仓位不会自动平仓。"
                 )
                 st.rerun()
