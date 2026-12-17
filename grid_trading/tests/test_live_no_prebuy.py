@@ -101,6 +101,44 @@ def test_live_upper_seed_waits_for_price_advance_and_survives_restart(tmp_path) 
     ) == 0
 
 
+def test_increasing_live_upper_seed_target_replenishes_existing_activation(tmp_path) -> None:
+    store = SQLiteStore(tmp_path / "increase-upper-seed.sqlite3")
+    config = GridService(store).create_fixed(
+        "SOLUSDT", Decimal("80"), Decimal("120"), 40,
+        Decimal("500"), Decimal("0.01"),
+        fixed_entry_mode=FixedEntryMode.PRICE_TRIGGERED, upper_seed_count=3,
+    )
+    store.mark_started(config.strategy_id)
+    assert store.arm_upper_seed_cells(
+        config.strategy_id, Decimal("100"), defer_until_price_advance=True,
+    ) == 0
+    baseline = store.get_strategy(config.strategy_id).upper_seed_frontier
+    assert baseline is not None
+    first_advance = min(
+        cell.buy_price for cell in store.list_cells(config.strategy_id)
+        if cell.index > baseline
+    )
+    assert store.arm_upper_seed_cells(
+        config.strategy_id, first_advance, defer_until_price_advance=True,
+    ) == 3
+    assert store.upper_seed_active_count(config.strategy_id) == 3
+
+    store.set_upper_seed_count(config.strategy_id, 5)
+    with store.connection() as conn:
+        row = conn.execute(
+            "SELECT upper_seed_activation_baseline FROM strategies WHERE strategy_id=?",
+            (config.strategy_id,),
+        ).fetchone()
+    assert row["upper_seed_activation_baseline"] == baseline
+    assert store.arm_upper_seed_cells(
+        config.strategy_id, first_advance, defer_until_price_advance=True,
+    ) == 2
+    assert store.upper_seed_active_count(config.strategy_id) == 5
+    assert store.arm_upper_seed_cells(
+        config.strategy_id, first_advance, defer_until_price_advance=True,
+    ) == 0
+
+
 def test_live_engine_places_no_upper_buy_at_start_then_arms_three(tmp_path, monkeypatch) -> None:
     import grid_server.application.fixed_engine as fixed_engine_module
 

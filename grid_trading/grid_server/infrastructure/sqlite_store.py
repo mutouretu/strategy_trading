@@ -1764,11 +1764,20 @@ class SQLiteStore:
                 raise ValueError("upper seed requires an active price-triggered fixed grid")
             old_count = int(row["upper_seed_count"])
             if old_count != count:
-                frontier = row["upper_seed_frontier"] if old_count and count else None
+                # Changing an already enabled target must not reset its
+                # activation history. Otherwise a 3 -> 5 increase blocks
+                # replenishment until price makes a new high, even when the
+                # existing seed slots have already been trading.
+                enabled_before_and_after = bool(old_count and count)
+                frontier = row["upper_seed_frontier"] if enabled_before_and_after else None
+                baseline = (
+                    row["upper_seed_activation_baseline"]
+                    if enabled_before_and_after else None
+                )
                 conn.execute(
                     """UPDATE strategies SET upper_seed_count=?, upper_seed_frontier=?,
-                       upper_seed_activation_baseline=NULL, updated_at=? WHERE strategy_id=?""",
-                    (count, frontier, now, strategy_id),
+                       upper_seed_activation_baseline=?, updated_at=? WHERE strategy_id=?""",
+                    (count, frontier, baseline, now, strategy_id),
                 )
                 conn.execute(
                     """INSERT INTO events(strategy_id, cell_id, event_type, payload_json, created_at)
