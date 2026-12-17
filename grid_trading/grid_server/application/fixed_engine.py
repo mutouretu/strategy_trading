@@ -44,6 +44,15 @@ class FixedGridEngine(TradingEngine):
                 self.strategy_id, cell.cell_id, event_type, payload,
                 cell.cycle_count, self.run_id,
             )
+            # An exit can fill at the next grid line while the exchange mark
+            # still lags below it. Carry that confirmed trade into the next
+            # activation check, including closes found by the position patrol.
+            if payload.get("price") is not None:
+                closed_price = Decimal(str(payload["price"]))
+                previous = getattr(self, "_pending_upper_seed_sale_price", None)
+                self._pending_upper_seed_sale_price = max(
+                    closed_price, previous or closed_price,
+                )
             return
         super()._event(event_type, cell, payload)
 
@@ -391,11 +400,18 @@ class FixedGridEngine(TradingEngine):
             else:
                 self._ticks_since_reinvest = ticks_since_reinvest + 1
             if config.fixed_entry_mode == FixedEntryMode.PRICE_TRIGGERED:
-                self.store.arm_triggered_fixed_cells(self.strategy_id, mark)
+                activation_mark = mark
+                last_sale = getattr(self, "_pending_upper_seed_sale_price", None)
+                # Ignore an old spike after a large reversal. A confirmed sale
+                # may advance activation by at most one grid spacing from mark.
+                if last_sale is not None and last_sale <= mark * (Decimal("1") + config.grid_ratio):
+                    activation_mark = max(mark, last_sale)
+                self.store.arm_triggered_fixed_cells(self.strategy_id, activation_mark)
                 self.store.arm_upper_seed_cells(
-                    self.strategy_id, mark,
+                    self.strategy_id, activation_mark,
                     defer_until_price_advance=is_live_exchange(self.exchange),
                 )
+                self._pending_upper_seed_sale_price = None
             else:
                 self._arm_untriggered()
             self._refresh_order_window(mark, prior_entries, before)

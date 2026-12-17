@@ -8,7 +8,7 @@ import pytest
 from grid_server.application.fixed_engine import FixedGridEngine
 from grid_server.application.live_entry_policy import is_live_exchange
 from grid_server.application.service import GridService
-from grid_server.domain import CellStage, FixedEntryMode, SymbolFilters
+from grid_server.domain import CellStage, FixedEntryMode, OrderSide, SymbolFilters
 from grid_server.infrastructure.binance import BinanceFuturesExchange
 from grid_server.infrastructure.okx import OkxSwapExchange
 from grid_server.infrastructure.snapshot_exchange import SnapshotExchange
@@ -133,6 +133,67 @@ def test_live_engine_places_no_upper_buy_at_start_then_arms_three(tmp_path, monk
     assert all(store.get_cell(config.strategy_id, cell_id).entry_order_id is not None
                for cell_id in upper_ids)
     assert exchange.calls.get("place_market_order", 0) == 0
+
+
+def test_last_exit_at_next_grid_line_arms_three_despite_lagging_mark(tmp_path, monkeypatch) -> None:
+    import grid_server.application.fixed_engine as fixed_engine_module
+
+    store = SQLiteStore(tmp_path / "last-exit.sqlite3")
+    exchange = FakeExchange(Decimal("100"))
+    config = GridService(store).create_fixed(
+        "SOLUSDT", Decimal("80"), Decimal("120"), 40,
+        Decimal("4000"), Decimal("0.01"),
+        fixed_entry_mode=FixedEntryMode.PRICE_TRIGGERED, upper_seed_count=3,
+    )
+    store.mark_started(config.strategy_id)
+    monkeypatch.setattr(fixed_engine_module, "is_live_exchange", lambda exchange: True)
+    engine = FixedGridEngine(store, exchange, config.strategy_id)
+    engine.tick()
+    baseline = store.get_strategy(config.strategy_id).upper_seed_frontier
+    assert baseline is not None
+    assert store.upper_seed_active_count(config.strategy_id) == 0
+    last_held = next(cell for cell in store.list_cells(config.strategy_id)
+                     if cell.index == baseline)
+    if last_held.entry_order_id is not None:
+        exchange.cancel_order(config.symbol, last_held.entry_order_id)
+    last_held.entry_order_id = None
+    last_held.entry_client_id = ""
+    last_held.stage = CellStage.PENDING_EXIT
+    last_held.open_qty = Decimal("1")
+    exit_id = exchange.place_limit_order(
+        config.symbol, OrderSide.SELL, "LONG", Decimal("1"),
+        last_held.sell_price, "last-held-exit",
+    )
+    last_held.exit_order_id = exit_id
+    store.save_cell(last_held)
+    exchange.set_position(config.symbol, "LONG", Decimal("1"))
+    exchange.fill(exit_id, last_held.sell_price)
+    exchange.mark = last_held.sell_price - Decimal("0.01")
+
+    # The scheduler may observe the fill in its separate position patrol.
+    engine.sync_orders_only()
+    engine.tick()
+
+    assert store.upper_seed_active_count(config.strategy_id) == 3
+    upper = [store.get_cell(config.strategy_id, cell_id)
+             for cell_id in store.list_active_upper_seed_cell_ids(config.strategy_id)]
+    assert [cell.index for cell in upper] == [baseline + 2, baseline + 3, baseline + 4]
+    assert all(cell.entry_order_id is not None for cell in upper)
+    assert exchange.calls.get("place_market_order", 0) == 0
+    engine.tick()
+    assert store.upper_seed_active_count(config.strategy_id) == 3
+    for cell in upper:
+        exchange.fill(cell.entry_order_id, exchange.mark)
+    engine.tick()
+    first = store.get_cell(config.strategy_id, upper[0].cell_id)
+    assert first is not None and first.exit_order_id is not None
+    exchange.fill(first.exit_order_id, first.sell_price)
+    exchange.mark = first.sell_price - Decimal("0.01")
+    engine.tick()
+    assert store.upper_seed_active_count(config.strategy_id) == 3
+    replacement = [store.get_cell(config.strategy_id, cell_id).index
+                   for cell_id in store.list_active_upper_seed_cell_ids(config.strategy_id)]
+    assert replacement == [baseline + 3, baseline + 4, baseline + 5]
 
 
 def test_reenable_preserves_held_seed_frontier(tmp_path) -> None:
